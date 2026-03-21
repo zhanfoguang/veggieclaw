@@ -4,6 +4,7 @@ __pycache__/
 
 data/sqlite/*.db
 data/runtime/*.log
+data/images/
 
 .venv/
 venv/

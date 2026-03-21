@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VeggieClaw — 素食门店内容自动化工具链</title>
+<style>
+/* ── Reset & Base ── */
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; font-size: 16px; }
+body {
+  font-family: -apple-system, "PingFang SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+  color: #2d2a24;
+  background: #faf9f6;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-decoration: none; }
+img { max-width: 100%; display: block; }
+
+/* ── Layout ── */
+.container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+section { padding: 80px 0; }
+
+/* ── Nav ── */
+nav {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+  background: rgba(250,249,246,.85);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(0,0,0,.06);
+  transition: box-shadow .3s;
+}
+nav.scrolled { box-shadow: 0 1px 12px rgba(0,0,0,.06); }
+nav .container {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 56px;
+}
+nav .logo {
+  font-size: 18px; font-weight: 700; letter-spacing: -.02em;
+  color: #3a7d44;
+}
+nav .logo span { opacity: .5; font-weight: 400; margin-left: 6px; font-size: 13px; }
+nav ul { display: flex; gap: 28px; list-style: none; }
+nav ul a {
+  font-size: 14px; color: #666; transition: color .2s;
+}
+nav ul a:hover { color: #3a7d44; }
+
+/* ── Hero ── */
+.hero {
+  padding: 160px 0 100px;
+  text-align: center;
+  background: linear-gradient(180deg, #f0f7f1 0%, #faf9f6 100%);
+}
+.hero h1 {
+  font-size: clamp(36px, 5vw, 56px);
+  font-weight: 800;
+  letter-spacing: -.03em;
+  line-height: 1.2;
+  color: #1a1a1a;
+}
+.hero h1 em {
+  font-style: normal;
+  background: linear-gradient(135deg, #3a7d44, #6abf69);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.hero .tagline {
+  margin-top: 20px;
+  font-size: 18px;
+  color: #777;
+  max-width: 600px;
+  margin-left: auto; margin-right: auto;
+}
+.hero .badges {
+  margin-top: 32px;
+  display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;
+}
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  font-size: 13px;
+  background: #fff;
+  border: 1px solid #e5e5e0;
+  color: #555;
+}
+.badge .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #6abf69;
+}
+
+/* ── Flow ── */
+.flow-section { background: #fff; }
+.flow-section h2 { text-align: center; margin-bottom: 48px; }
+.flow-diagram {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  overflow-x: auto;
+  padding: 20px 0;
+}
+.flow-step {
+  flex: 1;
+  min-width: 140px;
+  text-align: center;
+  position: relative;
+  padding: 0 8px;
+}
+.flow-step .icon-circle {
+  width: 56px; height: 56px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #e8f5e9, #c8e6c9);
+  display: flex; align-items: center; justify-content: center;
+  margin: 0 auto 12px;
+  font-size: 22px;
+}
+.flow-step h4 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.flow-step p { font-size: 12px; color: #999; }
+.flow-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 28px;
+  right: -4px;
+  width: 8px; height: 8px;
+  border-top: 2px solid #c8e6c9;
+  border-right: 2px solid #c8e6c9;
+  transform: rotate(45deg);
+}
+
+/* ── Section Titles ── */
+h2 {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: #1a1a1a;
+}
+h2 .sub {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+  color: #999;
+  margin-top: 8px;
+  letter-spacing: 0;
+}
+
+/* ── Modules Grid ── */
+.modules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 20px;
+  margin-top: 48px;
+}
+.module-card {
+  background: #fff;
+  border: 1px solid #eee;
+  border-radius: 12px;
+  padding: 28px;
+  transition: transform .2s, box-shadow .2s;
+}
+.module-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0,0,0,.06);
+}
+.module-card .mod-icon {
+  width: 40px; height: 40px;
+  border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px;
+  margin-bottom: 16px;
+}
+.module-card h3 {
+  font-size: 16px; font-weight: 600; margin-bottom: 6px;
+}
+.module-card .mod-path {
+  font-size: 12px; color: #aaa; font-family: "SF Mono", "Fira Code", monospace;
+  margin-bottom: 8px;
+}
+.module-card p { font-size: 14px; color: #777; }
+
+/* module icon colors */
+.mod-wechat .mod-icon { background: #e8f5e9; }
+.mod-knowledge .mod-icon { background: #fff3e0; }
+.mod-llm .mod-icon { background: #e3f2fd; }
+.mod-generation .mod-icon { background: #fce4ec; }
+.mod-review .mod-icon { background: #f3e5f5; }
+.mod-image .mod-icon { background: #e0f2f1; }
+.mod-ui .mod-icon { background: #fff8e1; }
+
+/* ── Pipeline ── */
+.pipeline-section { background: #fff; }
+.pipeline-list {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+.pipeline-item {
+  display: flex; align-items: flex-start; gap: 14px;
+  padding: 20px;
+  border-radius: 10px;
+  background: #faf9f6;
+  border: 1px solid transparent;
+  transition: border-color .2s;
+}
+.pipeline-item:hover { border-color: #d4edda; }
+.pipeline-num {
+  flex-shrink: 0;
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #3a7d44, #6abf69);
+  color: #fff;
+  font-size: 14px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.pipeline-item h4 { font-size: 14px; font-weight: 600; }
+.pipeline-item p { font-size: 13px; color: #999; margin-top: 2px; }
+
+/* ── Platforms ── */
+.platforms {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+@media (max-width: 640px) { .platforms { grid-template-columns: 1fr; } }
+.platform-card {
+  border-radius: 12px;
+  padding: 32px;
+  border: 1px solid #eee;
+  background: #fff;
+}
+.platform-card h3 {
+  font-size: 18px; font-weight: 600; margin-bottom: 8px;
+  display: flex; align-items: center; gap: 8px;
+}
+.platform-card .meta { font-size: 13px; color: #999; margin-bottom: 16px; }
+.platform-card ul { padding-left: 18px; }
+.platform-card li { font-size: 14px; color: #666; margin-bottom: 4px; }
+
+/* ── CLI Demo ── */
+.cli-section { background: #1a1a1a; color: #e0e0e0; }
+.cli-section h2 { color: #fff; text-align: center; }
+.cli-section h2 .sub { color: #888; }
+.terminal {
+  margin-top: 48px;
+  background: #111;
+  border-radius: 12px;
+  overflow: hidden;
+  max-width: 720px;
+  margin-left: auto; margin-right: auto;
+  box-shadow: 0 20px 60px rgba(0,0,0,.4);
+}
+.terminal-bar {
+  background: #2a2a2a;
+  padding: 10px 16px;
+  display: flex; gap: 8px;
+}
+.terminal-bar span {
+  width: 12px; height: 12px; border-radius: 50%;
+}
+.terminal-bar .r { background: #ff5f57; }
+.terminal-bar .y { background: #febc2e; }
+.terminal-bar .g { background: #28c840; }
+.terminal-code {
+  padding: 24px;
+  font-family: "SF Mono", "Fira Code", Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.8;
+  overflow-x: auto;
+}
+.terminal-code .comment { color: #666; }
+.terminal-code .cmd { color: #6abf69; }
+.terminal-code .flag { color: #78b8f0; }
+.terminal-code .str { color: #f0c674; }
+
+/* ── Tech Stack ── */
+.tech-grid {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+.tech-item {
+  padding: 20px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid #eee;
+  text-align: center;
+}
+.tech-item .tech-label {
+  font-size: 12px; color: #aaa;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  margin-bottom: 8px;
+}
+.tech-item .tech-name {
+  font-size: 16px; font-weight: 600;
+}
+.tech-item .tech-note {
+  font-size: 12px; color: #999; margin-top: 4px;
+}
+
+/* ── Architecture ── */
+.arch-section { background: #fff; }
+.arch-diagram {
+  margin-top: 48px;
+  background: #faf9f6;
+  border-radius: 12px;
+  padding: 40px;
+  font-family: "SF Mono", "Fira Code", Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.9;
+  overflow-x: auto;
+  white-space: pre;
+  color: #555;
+  text-align: center;
+}
+
+/* ── Review ── */
+.review-checks {
+  margin-top: 48px;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.check-badge {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 20px;
+  background: #fff;
+  border: 1px solid #eee;
+  border-radius: 24px;
+  font-size: 14px;
+  transition: border-color .2s, background .2s;
+}
+.check-badge:hover {
+  border-color: #c8e6c9;
+  background: #f0f7f1;
+}
+.check-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: #6abf69;
+}
+
+/* ── Footer ── */
+footer {
+  padding: 40px 0;
+  text-align: center;
+  border-top: 1px solid #eee;
+  font-size: 13px;
+  color: #bbb;
+}
+footer a { color: #3a7d44; }
+
+/* ── Responsive ── */
+@media (max-width: 640px) {
+  section { padding: 56px 0; }
+  .hero { padding: 120px 0 64px; }
+  .flow-diagram { flex-direction: column; align-items: center; }
+  .flow-step:not(:last-child)::after { display: none; }
+  .modules-grid { grid-template-columns: 1fr; }
+  .pipeline-list { grid-template-columns: 1fr; }
+  nav ul { gap: 16px; }
+  nav ul a { font-size: 13px; }
+}
+
+/* ── Animations ── */
+.fade-in {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity .6s ease, transform .6s ease;
+}
+.fade-in.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+</style>
+</head>
+<body>
+
+<!-- Nav -->
+<nav id="nav">
+  <div class="container">
+    <div class="logo">VeggieClaw<span>v1</span></div>
+    <ul>
+      <li><a href="#flow">流程</a></li>
+      <li><a href="#modules">模块</a></li>
+      <li><a href="#pipeline">流水线</a></li>
+      <li><a href="#cli">CLI</a></li>
+      <li><a href="#tech">技术栈</a></li>
+    </ul>
+  </div>
+</nav>
+
+<!-- Hero -->
+<section class="hero">
+  <div class="container">
+    <h1>素食门店<br><em>内容自动化工具链</em></h1>
+    <p class="tagline">从素材采集、知识积累，到文章生成、审核、配图，全流程 CLI 驱动。</p>
+    <div class="badges">
+      <span class="badge"><span class="dot"></span>Python 3.9+</span>
+      <span class="badge"><span class="dot"></span>SQLite + FTS5</span>
+      <span class="badge"><span class="dot"></span>豆包大模型</span>
+      <span class="badge"><span class="dot"></span>Seedream 图片生成</span>
+      <span class="badge"><span class="dot"></span>零外部依赖</span>
+    </div>
+  </div>
+</section>
+
+<!-- Flow -->
+<section class="flow-section" id="flow">
+  <div class="container">
+    <h2 class="fade-in">
+      完整内容运营闭环
+      <span class="sub">覆盖素食门店内容运营的完整链路</span>
+    </h2>
+    <div class="flow-diagram fade-in">
+      <div class="flow-step">
+        <div class="icon-circle">📡</div>
+        <h4>素材采集</h4>
+        <p>微信公众号<br>历史文章抓取</p>
+      </div>
+      <div class="flow-step">
+        <div class="icon-circle">📦</div>
+        <h4>入库打标</h4>
+        <p>FTS5 全文索引<br>LLM 自动打标</p>
+      </div>
+      <div class="flow-step">
+        <div class="icon-circle">🔍</div>
+        <h4>知识检索</h4>
+        <p>相似素材召回<br>事实依据匹配</p>
+      </div>
+      <div class="flow-step">
+        <div class="icon-circle">✍️</div>
+        <h4>内容生成</h4>
+        <p>9 步流水线<br>双平台输出</p>
+      </div>
+      <div class="flow-step">
+        <div class="icon-circle">🔎</div>
+        <h4>审核把关</h4>
+        <p>5 检查点<br>质量闸门</p>
+      </div>
+      <div class="flow-step">
+        <div class="icon-circle">🖼️</div>
+        <h4>图片生成</h4>
+        <p>封面图 / 图文系列<br>文章配图</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Modules -->
+<section id="modules">
+  <div class="container">
+    <h2 class="fade-in">
+      7 大功能模块
+      <span class="sub">模块解耦、各司其职、CLI 统一调度</span>
+    </h2>
+    <div class="modules-grid">
+      <div class="module-card mod-wechat fade-in">
+        <div class="mod-icon">📡</div>
+        <h3>微信采集</h3>
+        <div class="mod-path">veggieclaw/wechat/</div>
+        <p>公众号文章索引同步、正文抓取、去重入库，支持断点续跑。</p>
+      </div>
+      <div class="module-card mod-knowledge fade-in">
+        <div class="mod-icon">📚</div>
+        <h3>知识库</h3>
+        <div class="mod-path">veggieclaw/knowledge/</div>
+        <p>FTS5 全文检索 + BM25 排序，素材打标（手动 + LLM 自动），知识召回。</p>
+      </div>
+      <div class="module-card mod-llm fade-in">
+        <div class="mod-icon">🤖</div>
+        <h3>LLM 客户端</h3>
+        <div class="mod-path">veggieclaw/llm/</div>
+        <p>统一抽象层，兼容 Anthropic 与 OpenAI 兼容接口，方舟豆包即插即用。</p>
+      </div>
+      <div class="module-card mod-generation fade-in">
+        <div class="mod-icon">✨</div>
+        <h3>内容生成</h3>
+        <div class="mod-path">veggieclaw/generation/</div>
+        <p>9 步流水线：清洗 → 角度 → 检索 → 食养 → 提纲 → 长文 → 改写 → 审核 → 封面图。</p>
+      </div>
+      <div class="module-card mod-review fade-in">
+        <div class="mod-icon">✅</div>
+        <h3>审核工作流</h3>
+        <div class="mod-path">veggieclaw/review/</div>
+        <p>5 检查点质量闸门，支持通过 / 驳回 / 发布状态流转。</p>
+      </div>
+      <div class="module-card mod-image fade-in">
+        <div class="mod-icon">🎨</div>
+        <h3>图片生成</h3>
+        <div class="mod-path">veggieclaw/image/</div>
+        <p>封面图（16:9 / 3:4）、小红书图文系列、文章配图，Seedream 驱动。</p>
+      </div>
+      <div class="module-card mod-ui fade-in">
+        <div class="mod-icon">🖥️</div>
+        <h3>数据查看器</h3>
+        <div class="mod-path">veggieclaw/ui.py</div>
+        <p>嵌入式 HTTP 服务，本地浏览素材、内容版本、审核记录。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 9-Step Pipeline -->
+<section class="pipeline-section" id="pipeline">
+  <div class="container">
+    <h2 class="fade-in">
+      9 步生成流水线
+      <span class="sub">不靠单一大 Prompt，而是拆成可控的步骤链</span>
+    </h2>
+    <div class="pipeline-list">
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">1</div>
+        <div>
+          <h4>素材清洗</h4>
+          <p>验证输入、补齐缺口、结构化</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">2</div>
+        <div>
+          <h4>宣发角度</h4>
+          <p>提炼卖点、选定表达策略</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">3</div>
+        <div>
+          <h4>知识检索</h4>
+          <p>FTS5 召回相似优质素材</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">4</div>
+        <div>
+          <h4>时令食养适配</h4>
+          <p>季节 / 节气 / 中医食养判断</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">5</div>
+        <div>
+          <h4>提纲生成</h4>
+          <p>结构化文章框架</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">6</div>
+        <div>
+          <h4>公众号长文</h4>
+          <p>1200���2200 字完整文章</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">7</div>
+        <div>
+          <h4>小红书改写</h4>
+          <p>600–1500 字平台适配</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">8</div>
+        <div>
+          <h4>审核前检查</h4>
+          <p>事实性 / 风险 / AI味 / 调性</p>
+        </div>
+      </div>
+      <div class="pipeline-item fade-in">
+        <div class="pipeline-num">9</div>
+        <div>
+          <h4>自动封面图</h4>
+          <p>16:9 公众号 + 3:4 小红书</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Platforms -->
+<section id="platforms">
+  <div class="container">
+    <h2 class="fade-in">
+      双平台输出
+      <span class="sub">同一内容核心，不同平台的表达方式</span>
+    </h2>
+    <div class="platforms">
+      <div class="platform-card fade-in">
+        <h3>📱 微信公众号</h3>
+        <div class="meta">标准版 1200–2200 字</div>
+        <ul>
+          <li>建立可信度，输出完整观点</li>
+          <li>逻辑清晰、有依据、有温度</li>
+          <li>沉淀品牌调性与长期内容资产</li>
+          <li>场景切入 → 核心论点 → 行动引导</li>
+        </ul>
+      </div>
+      <div class="platform-card fade-in">
+        <h3>📕 小红书</h3>
+        <div class="meta">短版 600–1500 字</div>
+        <ul>
+          <li>获取传播与互动，易收藏转发</li>
+          <li>口语化、节奏轻、画面感强</li>
+          <li>不是复制公众号，而是重写表达</li>
+          <li>强开头 → 生活化分享 → 清晰收束</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Review -->
+<section class="arch-section" id="review">
+  <div class="container">
+    <h2 class="fade-in">
+      5 检查点审核闸门
+      <span class="sub">AI 生成 → 人工审核 → 发布，保证质量与平台安全</span>
+    </h2>
+    <div class="review-checks fade-in">
+      <div class="check-badge"><span class="check-dot"></span>事实准确性</div>
+      <div class="check-badge"><span class="check-dot"></span>平台风险表达</div>
+      <div class="check-badge"><span class="check-dot"></span>AI 味检测</div>
+      <div class="check-badge"><span class="check-dot"></span>品牌调性一致</div>
+      <div class="check-badge"><span class="check-dot"></span>标题吸引力</div>
+    </div>
+  </div>
+</section>
+
+<!-- CLI -->
+<section class="cli-section" id="cli">
+  <div class="container">
+    <h2 class="fade-in">
+      CLI 驱动，一行搞定
+      <span class="sub">所有能力通过命令行调用，适合 Agent 编排</span>
+    </h2>
+    <div class="terminal fade-in">
+      <div class="terminal-bar">
+        <span class="r"></span><span class="y"></span><span class="g"></span>
+      </div>
+      <div class="terminal-code">
+<span class="comment"># 初始化数据库</span>
+<span class="cmd">veggieclaw</span> db init
+
+<span class="comment"># 微信公众号采集</span>
+<span class="cmd">veggieclaw</span> wechat sync-index <span class="flag">--auth-key</span> <span class="str">&lt;key&gt;</span> <span class="flag">--keyword</span> <span class="str">"素食星球"</span>
+<span class="cmd">veggieclaw</span> wechat fetch-content
+
+<span class="comment"># 知识库检索 & 自动打标</span>
+<span class="cmd">veggieclaw</span> kb search <span class="str">"时令素食"</span>
+<span class="cmd">veggieclaw</span> kb autolabel
+
+<span class="comment"># 一键生成：菜品宣发 → 双平台文章 + 封面图</span>
+<span class="cmd">veggieclaw</span> write dish <span class="flag">--input-file</span> <span class="str">examples/dish_example.json</span> <span class="flag">--platform</span> both
+
+<span class="comment"># 审核 & 发布</span>
+<span class="cmd">veggieclaw</span> review list
+<span class="cmd">veggieclaw</span> review approve <span class="str">42</span>
+
+<span class="comment"># 独立图片生成</span>
+<span class="cmd">veggieclaw</span> image cover <span class="flag">--input</span> <span class="str">article.md</span> <span class="flag">--aspect</span> <span class="str">16:9</span> <span class="flag">--palette</span> warm
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Tech Stack -->
+<section id="tech">
+  <div class="container">
+    <h2 class="fade-in">
+      技术栈
+      <span class="sub">轻量、本地优先、零外部 Python 依赖</span>
+    </h2>
+    <div class="tech-grid fade-in">
+      <div class="tech-item">
+        <div class="tech-label">语言</div>
+        <div class="tech-name">Python 3.9+</div>
+        <div class="tech-note">27 文件 / ~6200 行</div>
+      </div>
+      <div class="tech-item">
+        <div class="tech-label">存储</div>
+        <div class="tech-name">SQLite</div>
+        <div class="tech-note">14 张表 + FTS5 全文索引</div>
+      </div>
+      <div class="tech-item">
+        <div class="tech-label">大模型</div>
+        <div class="tech-name">豆包 Seed 2.0</div>
+        <div class="tech-note">方舟 OpenAI 兼容接口</div>
+      </div>
+      <div class="tech-item">
+        <div class="tech-label">图片生成</div>
+        <div class="tech-name">Seedream 5.0</div>
+        <div class="tech-note">baoyu-skills 驱动</div>
+      </div>
+      <div class="tech-item">
+        <div class="tech-label">依赖策略</div>
+        <div class="tech-name">纯标准库</div>
+        <div class="tech-note">urllib / sqlite3 / http.server</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Architecture -->
+<section class="arch-section" id="arch">
+  <div class="container">
+    <h2 class="fade-in">
+      系统架构
+      <span class="sub">模块解耦、数据留痕、面向 Agent 设计</span>
+    </h2>
+    <div class="arch-diagram fade-in">
+                          CLI / Agent 调度
+                                │
+           ┌────────────────────┼────────────────────┐
+           │                    │                    │
+      微信采集             知识库 (FTS5)          图片生成
+     wechat/              knowledge/             image/
+           │                    │                    │
+           └──── materials ─────┤                    │
+                                │                    │
+                       ┌────────┴────────┐           │
+                       │                 │           │
+                  内容生成            LLM 客户端      │
+                generation/            llm/          │
+                       │                             │
+                       ├─────────────────────────────┘
+                       │
+                  审核工作流
+                   review/
+                       │
+                  content_versions → publish_jobs
+                       │
+                ┌──────┴──────┐
+                │             │
+            公众号          小红书
+    </div>
+  </div>
+</section>
+
+<!-- Three Promo Types -->
+<section id="promo">
+  <div class="container">
+    <h2 class="fade-in">
+      三类核心宣发能力
+      <span class="sub">菜品、门店、活动 — 复用同一条主链路</span>
+    </h2>
+    <div class="modules-grid" style="grid-template-columns: repeat(3, 1fr);">
+      <div class="module-card fade-in">
+        <div class="mod-icon" style="background:#e8f5e9;">🥗</div>
+        <h3>菜品宣发</h3>
+        <p>新品上市、季节限定、招牌菜推广。输入菜品素材包，输出有食欲感和品牌感的宣发内容。</p>
+      </div>
+      <div class="module-card fade-in">
+        <div class="mod-icon" style="background:#fff3e0;">🏠</div>
+        <h3>店铺宣发</h3>
+        <p>新店介绍、品牌升级、探店包装。围绕空间氛围和体验，生成"想去这家店"的内容。</p>
+      </div>
+      <div class="module-card fade-in">
+        <div class="mod-icon" style="background:#e3f2fd;">🎉</div>
+        <h3>活动宣发</h3>
+        <p>节日企划、限时优惠、主题活动。快速产出活动主文案与多平台短内容。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Footer -->
+<footer>
+  <div class="container">
+    <p>VeggieClaw — 素食理念传播，从内容开始。</p>
+    <p style="margin-top: 8px;">
+      Python 3.9+ / SQLite / 豆包大模型 / Seedream 5.0
+    </p>
+  </div>
+</footer>
+
+<script>
+// Nav scroll effect
+const nav = document.getElementById('nav');
+window.addEventListener('scroll', () => {
+  nav.classList.toggle('scrolled', window.scrollY > 10);
+});
+
+// Fade-in on scroll
+const observer = new IntersectionObserver((entries) => {
+  entries.forEach(entry => {
+    if (entry.isIntersecting) {
+      entry.target.classList.add('visible');
+    }
+  });
+}, { threshold: 0.1, rootMargin: '0px 0px -40px 0px' });
+
+document.querySelectorAll('.fade-in').forEach(el => observer.observe(el));
+</script>
+
+</body>
+</html>

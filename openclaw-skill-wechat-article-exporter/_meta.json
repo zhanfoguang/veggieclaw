@@ -1,0 +1,11 @@
+{
+  "owner": "local",
+  "slug": "wechat-article-exporter",
+  "displayName": "wechat-article-exporter",
+  "latest": {
+    "version": "0.1.0",
+    "publishedAt": 1774020000000,
+    "commit": "local"
+  },
+  "history": []
+}

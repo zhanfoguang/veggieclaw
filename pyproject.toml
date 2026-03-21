@@ -1,0 +1,26 @@
+[project]
+name = "veggieclaw"
+version = "0.1.0"
+description = "VeggieClaw content agent toolkit"
+requires-python = ">=3.9"
+
+[project.optional-dependencies]
+# No hard runtime dependencies — LLM calls use stdlib urllib.
+# Install these if you prefer the official SDKs or need extras:
+anthropic = ["anthropic>=0.30"]
+openai = ["openai>=1.0"]
+all = ["anthropic>=0.30", "openai>=1.0"]
+
+[project.scripts]
+veggieclaw = "veggieclaw.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "."}
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["veggieclaw*"]

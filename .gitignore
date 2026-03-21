@@ -6,5 +6,7 @@ data/sqlite/*.db
 data/runtime/*.log
 data/images/
 
+.env
+
 .venv/
 venv/

@@ -456,6 +456,9 @@ def _run_write(args: argparse.Namespace, promo_input: Any) -> None:
             "pre_review": result.pre_review_xhs,
         }
 
+    if result.cover_image_path:
+        output["cover_image"] = result.cover_image_path
+
     if getattr(args, "output_dir", None):
         _save_drafts(Path(args.output_dir), result)
         output["saved_to"] = args.output_dir

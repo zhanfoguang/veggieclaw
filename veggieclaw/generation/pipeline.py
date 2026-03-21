@@ -9,6 +9,7 @@ Implements the multi-step content generation workflow:
   Step 6: Generate draft (wechat)
   Step 7: Rewrite for xiaohongshu
   Step 8: Pre-review check
+  Step 9: Generate cover images
 
 Results are saved to the DB (promo_tasks, content_projects, content_versions, content_reviews).
 """
@@ -24,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..config import DEFAULT_DB_PATH
 from ..db import (
     connect,
+    create_content_image,
     create_content_project,
     create_content_review,
     create_content_version,
@@ -98,12 +100,14 @@ class GenerationPipeline:
         knowledge_limit: int = 5,
         current_season: str = "",
         progress_callback: Optional[Callable[[str], None]] = None,
+        generate_cover: bool = True,
     ) -> None:
         self.db_path = db_path
         self._llm = llm
         self.knowledge_limit = knowledge_limit
         self.current_season = current_season or _detect_season()
         self.progress = progress_callback or (lambda _: None)
+        self.generate_cover = generate_cover
 
     @property
     def llm(self) -> LLMClient:
@@ -213,7 +217,7 @@ class GenerationPipeline:
         brand_voice = getattr(promo_input, "brand_voice", "温和自然，有生活感，不说教，不过度夸张")
 
         # ── Step 1: Material cleanup ─────────────────────────────────────
-        self.progress("[1/8] 清洗素材...")
+        self.progress("[1/9] 清洗素材...")
         cleanup = self._cleanup_material(material_text)
         result.cleanup_result = cleanup
         result.steps_completed.append("material_cleanup")
@@ -222,7 +226,7 @@ class GenerationPipeline:
             material_text = cleaned
 
         # ── Step 2: Promo angle ──────────────────────────────────────────
-        self.progress("[2/8] 分析宣发角度...")
+        self.progress("[2/9] 分析宣发角度...")
         promo_angle = self._detect_promo_angle(material_text)
         result.promo_angle = promo_angle
         result.steps_completed.append("promo_angle")
@@ -233,7 +237,7 @@ class GenerationPipeline:
             promo_angle["main_angle"] = user_angle
 
         # ── Step 3: Knowledge retrieval ──────────────────────────────────
-        self.progress("[3/8] 检索知识库...")
+        self.progress("[3/9] 检索知识库...")
         search_query = topic
         materials = search_materials(search_query, conn=conn, limit=self.knowledge_limit)
         material_ids = [m["id"] for m in materials]
@@ -244,7 +248,7 @@ class GenerationPipeline:
         result.steps_completed.append("knowledge_retrieval")
 
         # ── Step 4: Seasonal fit ──────────────────────────────────────────
-        self.progress("[4/8] 判断季节/食养适配...")
+        self.progress("[4/9] 判断季节/食养适配...")
         has_seasonal = bool(getattr(promo_input, "seasonal_context", ""))
         material_summary = material_text[:300]
         seasonal_fit = self._judge_seasonal_fit(material_summary, has_seasonal)
@@ -277,7 +281,7 @@ class GenerationPipeline:
         )
 
         # ── Step 5: Outline ──────────────────────────────────────────────
-        self.progress("[5/8] 生成文章提纲...")
+        self.progress("[5/9] 生成文章提纲...")
         outline = self._generate_outline(
             material_text=material_text,
             platform="wechat" if "wechat" in platforms else platforms[0],
@@ -292,7 +296,7 @@ class GenerationPipeline:
         wechat_version_id = None
         wechat_draft = ""
         if "wechat" in platforms:
-            self.progress("[6/8] 生成公众号文章...")
+            self.progress("[6/9] 生成公众号文章...")
             wechat_draft = self._generate_wechat_draft(
                 material_text=material_text,
                 outline=outline,
@@ -328,7 +332,7 @@ class GenerationPipeline:
         # ── Step 7: Xiaohongshu rewrite ──────────────────────────────────
         xhs_version_id = None
         if "xiaohongshu" in platforms:
-            self.progress("[7/8] 改写小红书版本...")
+            self.progress("[7/9] 改写小红书版本...")
             source_for_xhs = wechat_draft or self._quick_summary(material_text)
             xhs_draft = self._rewrite_xiaohongshu(source_for_xhs)
             result.xiaohongshu_draft = xhs_draft
@@ -357,7 +361,7 @@ class GenerationPipeline:
             result.xiaohongshu_version_id = xhs_version_id
 
         # ── Step 8: Pre-review check ─────────────────────────────────────
-        self.progress("[8/8] 执行审核前检查...")
+        self.progress("[8/9] 执行审核前检查...")
         if result.wechat_draft:
             result.pre_review_wechat = self._pre_review_check(
                 "微信公众号", result.wechat_draft
@@ -367,6 +371,15 @@ class GenerationPipeline:
                 "小红书", result.xiaohongshu_draft
             )
         result.steps_completed.append("pre_review")
+
+        # ── Step 9: Cover image generation ──────────────────────────────
+        if self.generate_cover:
+            self.progress("[9/9] 生成封面图...")
+            try:
+                result = self._generate_cover_images(conn, result, platforms)
+            except Exception as exc:
+                self.progress(f"[9/9] 封面图生成失败（不影响文章）: {exc}")
+                result.errors.append(f"cover_image: {exc}")
 
         update_promo_task(conn, promo_task_id=promo_task_id, status="completed")
         return result
@@ -549,6 +562,69 @@ class GenerationPipeline:
             temperature=0.6,
         )
         return resp.content.strip()
+
+    def _generate_cover_images(
+        self,
+        conn: sqlite3.Connection,
+        result: "GenerationResult",
+        platforms: List[str],
+    ) -> "GenerationResult":
+        """Generate cover images for each content version."""
+        from ..image.cover import generate_cover
+
+        # Generate cover for wechat version
+        if result.wechat_version_id and result.wechat_draft:
+            cover_result = generate_cover(
+                result.wechat_draft,
+                aspect="16:9",
+                palette="warm",
+            )
+            if cover_result["ok"] and cover_result.get("image_path"):
+                result.cover_image_path = cover_result["image_path"]
+                create_content_image(
+                    conn,
+                    content_version_id=result.wechat_version_id,
+                    image_type="cover",
+                    image_path=cover_result["image_path"],
+                    prompt_text=cover_result.get("prompt", ""),
+                    style="warm",
+                    metadata={"aspect": "16:9", "provider": "seedream"},
+                )
+                self.progress(f"[9/9] 公众号封面图已生成: {cover_result['image_path']}")
+            else:
+                error_msg = cover_result.get("error", "unknown error")
+                self.progress(f"[9/9] 公众号封面图生成失败: {error_msg}")
+                result.errors.append(f"wechat_cover: {error_msg}")
+
+        # Generate cover for xiaohongshu version (3:4 ratio)
+        if result.xiaohongshu_version_id and result.xiaohongshu_draft:
+            xhs_cover_result = generate_cover(
+                result.xiaohongshu_draft,
+                aspect="3:4",
+                palette="warm",
+            )
+            if xhs_cover_result["ok"] and xhs_cover_result.get("image_path"):
+                if not result.cover_image_path:
+                    result.cover_image_path = xhs_cover_result["image_path"]
+                create_content_image(
+                    conn,
+                    content_version_id=result.xiaohongshu_version_id,
+                    image_type="cover",
+                    image_path=xhs_cover_result["image_path"],
+                    prompt_text=xhs_cover_result.get("prompt", ""),
+                    style="warm",
+                    metadata={"aspect": "3:4", "provider": "seedream"},
+                )
+                self.progress(f"[9/9] 小红书封面图已生成: {xhs_cover_result['image_path']}")
+            else:
+                error_msg = xhs_cover_result.get("error", "unknown error")
+                self.progress(f"[9/9] 小红书封面图生成失败: {error_msg}")
+                result.errors.append(f"xhs_cover: {error_msg}")
+
+        if result.cover_image_path:
+            result.steps_completed.append("cover_image")
+
+        return result
 
 
 # ── Utilities ─────────────────────────────────────────────────────────────────

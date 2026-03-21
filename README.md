@@ -1,68 +1,140 @@
 # VeggieClaw
 
-VeggieClaw 是一个围绕微信公众号内容采集展开的内容基础设施项目。
+素食门店内容自动化工具链 — 从素材采集、知识积累，到文章生成、审核、配图，全流程 CLI 驱动。
 
-它当前从“获取内容”这一层切入，目标不是做一个孤立的抓取脚本，而是逐步搭建一条能够连接采集、沉淀、理解和创作的内容工作流。
+## What It Does
 
-## What It Is
+VeggieClaw 覆盖素食门店内容运营的完整链路：
 
-VeggieClaw 目前专注于一件具体而关键的事情：
+```
+微信公众号采集 → 素材入库 → 自动打标 → 知识库
+                                        ↓
+                   输入(菜品/门店/活动) → 9步生成流水线 → 公众号文章 + 小红书文案
+                                                             ↓
+                                                   5检查点审核 → 发布
+                                                             ↓
+                                                   封面图 / 图文系列 / 文章配图
+```
 
-稳定获取指定微信公众号的历史文章索引，并将结果沉淀为可继续使用的数据资产。
+## Modules
 
-这件事看起来像采集，但它真正服务的是后续更大的目标：
+| 模块 | 说明 |
+|------|------|
+| `veggieclaw/wechat/` | 微信公众号采集（服务管理 / API 客户端 / 入库 / 正文抓取） |
+| `veggieclaw/knowledge/` | FTS5 全文检索 + 素材打标（手动 + LLM 自动） |
+| `veggieclaw/llm/` | LLM 客户端抽象（Anthropic / OpenAI 兼容接口） |
+| `veggieclaw/generation/` | 9 步内容生成流水线（含自动封面图生成） |
+| `veggieclaw/review/` | 5 检查点审核工作流 |
+| `veggieclaw/image/` | 图片生成（封面图 / 小红书图文系列 / 文章配图） |
+| `veggieclaw/ui.py` | SQLite 本地查看器 |
 
-- 建立可复用的内容素材库
-- 支撑主题研究与知识整理
-- 为选题、写作和发布提供基础数据
+## 9-Step Generation Pipeline
 
-## Why It Matters
+1. 素材清洗
+2. 宣发角度检测
+3. 知识库检索
+4. 时令 / 食养适配
+5. 文章提纲
+6. 公众号长文（1200–2200 字）
+7. 小红书改写（600–1500 字）
+8. 审核前检查（事实性 / 平台风险 / AI味 / 品牌调性 / 标题吸引力）
+9. 自动封面图生成（公众号 16:9 + 小红书 3:4）
 
-很多内容工具停留在“临时抓一下”这一层，拿到链接以后，数据就散了。
+## CLI
 
-VeggieClaw 想做的更接近一个长期可积累的内容底座：
+```bash
+# 数据库
+veggieclaw db init
 
-- 采集结果能够持续保存
-- 同步过程能够被观察和追踪
-- 数据结构能够进入后续知识库与创作链路
+# 微信采集
+veggieclaw wechat sync-index --auth-key <key> --keyword <name>
+veggieclaw wechat fetch-content
 
-换句话说，它关心的不是一次性导出，而是内容资产的持续沉淀。
+# 知识库
+veggieclaw kb search "素食"
+veggieclaw kb autolabel
 
-## Current Scope
+# 内容生成（三种类型）
+veggieclaw write dish --input-file examples/dish_example.json --platform both
+veggieclaw write store --store-name "青蔬小筑"
+veggieclaw write campaign --campaign-name "春季尝鲜周"
 
-当前版本已经完成了第一阶段的工作原型，包含：
+# 审核
+veggieclaw review list
+veggieclaw review approve <id>
 
-- 微信公众号搜索与文章索引同步
-- SQLite 本地存储
-- 同步任务记录与状态追踪
-- 浏览器可视化查看界面
-- OpenClaw skill 封装
+# 图片生成（独立使用）
+veggieclaw image cover --input article.md --aspect 16:9 --palette warm
+veggieclaw image xhs --version-id 5 --style warm
+veggieclaw image illustrate --version-id 3
 
-这使得 VeggieClaw 已经具备从“方案”进入“可运行原型”的基础条件。
+# 查看器
+veggieclaw viewer serve
+```
 
-## Project Shape
+## Setup
 
-仓库目前主要由三部分组成：
+```bash
+git clone https://github.com/zhanfoguang/veggieclawHello.git
+cd veggieclawHello
 
-- `veggieclaw/`：主程序代码，包含 CLI、数据库与采集模块
-- `openclaw-skill-wechat-article-exporter/`：围绕微信抓取服务的 skill 封装
-- `PRODUCT.md` 与 `TECHNICAL_PLAN.md`：产品思路与技术方案文档
+# 安装图片生成依赖（baoyu-skills）
+git clone https://github.com/JimLiu/baoyu-skills.git ~/.openclaw/services/baoyu-skills
+cd ~/.openclaw/services/baoyu-skills && npm install && cd -
 
-## What Comes Next
+# 配置环境变量
+cp .env.example .env
+# 编辑 .env 填入你的 API Key
+```
 
-在当前阶段，VeggieClaw 的重点仍然是把采集链路打稳。
+### .env 配置
 
-接下来的演进方向会围绕这些能力展开：
+```bash
+# 图片生成（任选一个）
+ARK_API_KEY=           # 火山方舟（豆包 Seedream）
+# GOOGLE_API_KEY=      # Google Gemini
+# OPENAI_API_KEY=      # OpenAI
 
-- 正文抓取与清洗
-- 知识库化与结构化处理
-- 面向创作的内容组织能力
-- 后续的发布与反馈闭环
+# 文本 LLM（任选一种方式）
+LLM_BASE_URL=          # OpenAI 兼容接口地址
+LLM_API_KEY=           # 对应的 API Key
+LLM_MODEL=             # 模型名称
+# ANTHROPIC_API_KEY=   # 或直接用 Anthropic Claude
+```
+
+## Tech Stack
+
+- **Python 3.9+**，纯标准库 + 可选 anthropic SDK
+- **SQLite**（14 张表 + FTS5 全文索引）
+- **baoyu-skills**（TypeScript 图片生成脚本，npx 调用）
+- 支持多种 LLM 后端和图片生成 Provider
+
+## Project Structure
+
+```
+veggieclaw/
+├── veggieclaw/              # 主程序包
+│   ├── cli.py               # CLI 命令定义
+│   ├── config.py            # 路径和常量配置
+│   ├── db.py                # SQLite schema 和数据操作
+│   ├── models.py            # 业务数据模型
+│   ├── ui.py                # SQLite 查看器
+│   ├── wechat/              # 微信采集模块
+│   ├── knowledge/           # 知识库检索
+│   ├── llm/                 # LLM 客户端抽象
+│   ├── generation/          # 内容生成流水线
+│   ├── review/              # 审核工作流
+│   └── image/               # 图片生成模块
+├── scripts/veggieclaw       # CLI 入口
+├── examples/                # 输入示例（dish/store/campaign）
+├── openclaw-skill-*/        # OpenClaw skill 封装
+├── PRODUCT.md               # 产品设计文档
+├── TECHNICAL_PLAN.md        # 技术方案文档
+└── log.md                   # 开发记录
+```
 
 ## Docs
 
 - 产品设计：[PRODUCT.md](./PRODUCT.md)
 - 技术方案：[TECHNICAL_PLAN.md](./TECHNICAL_PLAN.md)
 - 开发记录：[log.md](./log.md)
-
-README 保持为项目介绍页；具体实现细节和运行方式放在专项文档与代码中维护。

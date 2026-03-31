@@ -697,6 +697,72 @@ def cmd_format_article(args: argparse.Namespace) -> None:
     subprocess.run(cmd, check=False)
 
 
+# ── Publish commands (xhs-mcp integration) ────────────────────────────────────
+
+def cmd_publish_xhs(args: argparse.Namespace) -> None:
+    """Build a Xiaohongshu post and publish via xhs-mcp."""
+    from .publish import build_xhs_content, check_xhs_login, publish_xhs
+
+    # Check login status first (skip for dry-run)
+    if not args.dry_run:
+        login_status = check_xhs_login()
+        if not login_status.get('logged_in'):
+            raise SystemExit(
+                "未登录小红书，请先运行:\n"
+                "  xhs-mcp login\n"
+                "（会打开浏览器扫码登录，登录成功后再重试）"
+            )
+
+    db_path = initialize(Path(args.db_path))
+
+    # Load content
+    if args.version_id:
+        body = _get_version_body(db_path, args.version_id)
+        with connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT title FROM content_versions WHERE id = ?", (args.version_id,)
+            ).fetchone()
+        orig_title = row['title'] if row else ''
+    elif args.input:
+        body = Path(args.input).read_text(encoding='utf-8')
+        orig_title = Path(args.input).stem
+    else:
+        raise SystemExit("--version-id 或 --input 必须提供其一")
+
+    # Build XHS post
+    extra_tags = args.tags.split(',') if args.tags else []
+    extra_tags = [t.strip() for t in extra_tags if t.strip()]
+
+    post = build_xhs_content(
+        full_body=body,
+        extra_tags=extra_tags,
+    )
+
+    # Show preview
+    print(f"=== 小红书预览 ===")
+    print(f"标题（{len(post.title)}字）: {post.title}")
+    print(f"正文（{len(post.content)}字，上限1000）:")
+    print(post.content)
+    print(f"话题标签: {' '.join('#'+t for t in post.tags)}")
+    print(f"图片: {post.image_paths or '无'}")
+    print(f"================")
+
+    if args.dry_run:
+        _print({
+            "ok": True,
+            "action": "dry_run",
+            "title": post.title,
+            "content_len": len(post.content),
+            "tags": post.tags,
+            "images": post.image_paths,
+        })
+        return
+
+    # Publish
+    result = publish_xhs(post)
+    _print({"ok": True, "action": "published", "xhs_result": result})
+
+
 # ── Image generation commands ─────────────────────────────────────────────────
 
 def _get_version_body(db_path: Path, version_id: int) -> str:
@@ -1061,6 +1127,21 @@ def build_parser() -> argparse.ArgumentParser:
     format_parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器画廊")
     format_parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
     format_parser.set_defaults(func=cmd_format_article)
+
+    # ── publish (xhs-mcp integration) ──────────────────────────────────
+    publish_parser = subparsers.add_parser("publish", help="发布内容到小红书（集成 xhs-mcp）")
+    publish_subparsers = publish_parser.add_subparsers(dest="publish_command", required=True)
+
+    publish_xhs_sub = publish_subparsers.add_parser("xhs", help="发布图文到小红书")
+    publish_xhs_sub.add_argument("--version-id", type=int, default=0,
+                                  help="从 DB 读取 content_version id")
+    publish_xhs_sub.add_argument("--input", default="", help="Markdown 文件路径")
+    publish_xhs_sub.add_argument("--tags", default="",
+                                  help="额外话题标签，逗号分隔（如 素食料理,健康饮食）")
+    publish_xhs_sub.add_argument("--dry-run", action="store_true",
+                                  help="仅预览，不实际发布")
+    publish_xhs_sub.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    publish_xhs_sub.set_defaults(func=cmd_publish_xhs)
 
     # ── image (image generation) ────────────────────────────────────────
     image_parser = subparsers.add_parser("image", help="generate images using baoyu-skills")

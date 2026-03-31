@@ -10,12 +10,20 @@ Integration with xhs-mcp CLI for publishing.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
+
+# Auto-load .env so PUPPETEER_EXECUTABLE_PATH is available in subprocesses
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # dotenv not installed; PUPPETEER_EXECUTABLE_PATH must be set in shell env
 
 
 @dataclass
@@ -193,11 +201,20 @@ XHS_CLI = Path.home() / '.nvm' / 'versions' / 'node' / '*' / 'bin' / 'xhs-mcp'
 XHS_MCP_CMD = 'xhs-mcp'
 
 
+def _xhs_env() -> dict:
+    """Return env dict with PUPPETEER_EXECUTABLE_PATH if set."""
+    env = {**os.environ}
+    chrome = env.get("PUPPETEER_EXECUTABLE_PATH") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    env["PUPPETEER_EXECUTABLE_PATH"] = chrome
+    return env
+
+
 def check_xhs_login() -> dict:
     """Check if Xiaohongshu is logged in via xhs-mcp."""
     result = subprocess.run(
         ['xhs-mcp', 'status', '--compact'],
         capture_output=True, text=True, timeout=30,
+        env=_xhs_env(),
     )
     import json
     try:
@@ -234,7 +251,7 @@ def publish_xhs(post: XhsPost, browser_path: str = "") -> dict:
     if browser_path:
         cmd += ['--browser', browser_path]
 
-    env = {**subprocess.os.environ}
+    env = _xhs_env()
     result = subprocess.run(
         cmd,
         capture_output=True,

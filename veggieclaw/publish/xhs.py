@@ -43,11 +43,11 @@ def _is_cjk(ch: str) -> bool:
 
 # ── Title shortening ───────────────────────────────────────────────────────────
 
-def shorten_title(title: str, max_units: int = 38) -> str:
+def shorten_title(title: str, max_units: int = 36) -> str:
     """Truncate title to fit Xiaohongshu display unit limit.
 
     Tries to preserve full words; falls back to hard truncation.
-    max_units=38 leaves headroom for emoji/title-prefix the user may add.
+    max_units=36 leaves 4 display units headroom for user-added emoji (up to 2 emoji). Xiaohongshu hard limit is 40 display units.
     """
     if _display_units(title) <= max_units:
         return title
@@ -163,7 +163,7 @@ def build_xhs_content(
 
     # Build title from first meaningful phrase (raw hook, not truncated display)
     title_candidate = raw_hook[:30].replace('\n', ' ').strip()
-    title = shorten_title(title_candidate, max_units=38)
+    title = shorten_title(title_candidate, max_units=36)
 
     return XhsPost(
         title=title,

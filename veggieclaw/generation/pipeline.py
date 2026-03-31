@@ -1,15 +1,16 @@
 """Generation pipeline orchestrator.
 
 Implements the multi-step content generation workflow:
-  Step 1: Validate & enrich input
-  Step 2: Detect promo angle
-  Step 3: Retrieve & summarize knowledge context
-  Step 4: Judge seasonal / TCM fit
-  Step 5: Generate outline(s)
-  Step 6: Generate draft (wechat)
-  Step 7: Rewrite for xiaohongshu
-  Step 8: Pre-review check
-  Step 9: Generate cover images
+  Step 1:  Validate & enrich input
+  Step 2:  Detect promo angle
+  Step 3:  Retrieve & summarize knowledge context
+  Step 4:  Judge seasonal / TCM fit
+  Step 5:  Generate outline(s)
+  Step 6:  Generate draft (wechat)
+  Step 7:  Rewrite for xiaohongshu
+  Step 8:  Humanize content (remove AI taste)
+  Step 9:  Pre-review check
+  Step 10: Generate cover images
 
 Results are saved to the DB (promo_tasks, content_projects, content_versions, content_reviews).
 """
@@ -57,6 +58,8 @@ from .prompts import (
     WECHAT_DRAFT_USER,
     XIAOHONGSHU_REWRITE_SYSTEM,
     XIAOHONGSHU_REWRITE_USER,
+    HUMANIZE_SYSTEM,
+    HUMANIZE_USER,
 )
 
 
@@ -75,6 +78,9 @@ class GenerationResult:
     wechat_outline: str = ""
     wechat_draft: str = ""
     xiaohongshu_draft: str = ""
+    # Humanized versions (消 AI 味)
+    humanized_wechat: str = ""
+    humanized_xhs: str = ""
     titles: List[str] = field(default_factory=list)
     pre_review_wechat: Dict[str, Any] = field(default_factory=dict)
     pre_review_xhs: Dict[str, Any] = field(default_factory=dict)
@@ -368,25 +374,35 @@ class GenerationPipeline:
             create_content_review(conn, content_version_id=xhs_version_id)
             result.xiaohongshu_version_id = xhs_version_id
 
-        # ── Step 8: Pre-review check ─────────────────────────────────────
-        self.progress("[8/9] 执行审核前检查...")
+        # ── 辅助步骤: 人性化润色（消 AI 味）───────────────────────────────
+        self.progress("[8/10] 人性化润色（消AI味）...")
         if result.wechat_draft:
+            result.humanized_wechat = self._humanize_content(result.wechat_draft)
+        if result.xiaohongshu_draft:
+            result.humanized_xhs = self._humanize_content(result.xiaohongshu_draft)
+        result.steps_completed.append("humanize")
+
+        # ── Step 9: Pre-review check ─────────────────────────────────────
+        self.progress("[9/10] 执行审核前检查...")
+        if result.wechat_draft:
+            content_for_review = result.humanized_wechat or result.wechat_draft
             result.pre_review_wechat = self._pre_review_check(
-                "微信公众号", result.wechat_draft
+                "微信公众号", content_for_review
             )
         if result.xiaohongshu_draft:
+            content_for_review = result.humanized_xhs or result.xiaohongshu_draft
             result.pre_review_xhs = self._pre_review_check(
-                "小红书", result.xiaohongshu_draft
+                "小红书", content_for_review
             )
         result.steps_completed.append("pre_review")
 
-        # ── Step 9: Cover image generation ──────────────────────────────
+        # ── Step 10: Cover image generation ──────────────────────────────
         if self.generate_cover:
-            self.progress("[9/9] 生成封面图...")
+            self.progress("[10/10] 生成封面图...")
             try:
                 result = self._generate_cover_images(conn, result, platforms)
             except Exception as exc:
-                self.progress(f"[9/9] 封面图生成失败（不影响文章）: {exc}")
+                self.progress(f"[10/10] 封面图生成失败（不影响文章）: {exc}")
                 result.errors.append(f"cover_image: {exc}")
 
         update_promo_task(conn, promo_task_id=promo_task_id, status="completed")
@@ -525,6 +541,23 @@ class GenerationPipeline:
         )
         return resp.content.strip()
 
+    def _humanize_content(self, draft: str) -> str:
+        """消 AI 味：让文章读起来更像真人所写。"""
+        if not draft or len(draft) < 50:
+            return draft
+        prompt = HUMANIZE_USER.format(article=draft[:4000])
+        try:
+            resp = self.llm.chat(
+                [LLMMessage(role="user", content=prompt)],
+                system=HUMANIZE_SYSTEM,
+                max_tokens=3500,
+                temperature=0.6,
+            )
+            return resp.content.strip()
+        except Exception as exc:
+            self.progress(f"[humanize] 失败，使用原始版本: {exc}")
+            return draft
+
     def _generate_titles(
         self, *, platform: str, promo_angle: str, content_summary: str
     ) -> List[str]:
@@ -598,10 +631,10 @@ class GenerationPipeline:
                     style="warm",
                     metadata={"aspect": "16:9", "provider": "seedream"},
                 )
-                self.progress(f"[9/9] 公众号封面图已生成: {cover_result['image_path']}")
+                self.progress(f"[10/10] 公众号封面图已生成: {cover_result['image_path']}")
             else:
                 error_msg = cover_result.get("error", "unknown error")
-                self.progress(f"[9/9] 公众号封面图生成失败: {error_msg}")
+                self.progress(f"[10/10] 公众号封面图生成失败: {error_msg}")
                 result.errors.append(f"wechat_cover: {error_msg}")
 
         # Generate cover for xiaohongshu version (3:4 ratio)
@@ -623,10 +656,10 @@ class GenerationPipeline:
                     style="warm",
                     metadata={"aspect": "3:4", "provider": "seedream"},
                 )
-                self.progress(f"[9/9] 小红书封面图已生成: {xhs_cover_result['image_path']}")
+                self.progress(f"[10/10] 小红书封面图已生成: {xhs_cover_result['image_path']}")
             else:
                 error_msg = xhs_cover_result.get("error", "unknown error")
-                self.progress(f"[9/9] 小红书封面图生成失败: {error_msg}")
+                self.progress(f"[10/10] 小红书封面图生成失败: {error_msg}")
                 result.errors.append(f"xhs_cover: {error_msg}")
 
         if result.cover_image_path:

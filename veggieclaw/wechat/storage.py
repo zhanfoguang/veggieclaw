@@ -12,6 +12,7 @@ def upsert_source(
     name: str,
     account_identifier: Optional[str],
     auth_config: Optional[Dict[str, Any]] = None,
+    store_id: int = 1,
 ) -> int:
     row = conn.execute(
         "SELECT id FROM sources WHERE type = ? AND name = ?",
@@ -31,10 +32,10 @@ def upsert_source(
 
     cursor = conn.execute(
         """
-        INSERT INTO sources (type, name, account_identifier, auth_config)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO sources (type, name, account_identifier, auth_config, store_id)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (source_type, name, account_identifier, auth_json),
+        (source_type, name, account_identifier, auth_json, store_id),
     )
     return int(cursor.lastrowid)
 
@@ -45,6 +46,7 @@ def upsert_materials(
     source_id: int,
     platform: str,
     items: Iterable[Dict[str, Any]],
+    store_id: int = 1,
 ) -> int:
     inserted = 0
     for item in items:
@@ -53,9 +55,9 @@ def upsert_materials(
             """
             INSERT INTO materials (
                 source_id, external_id, platform, title, author, url, published_at,
-                metadata_json, updated_at
+                metadata_json, updated_at, store_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
             ON CONFLICT(platform, url) DO UPDATE SET
                 title = excluded.title,
                 author = excluded.author,
@@ -72,6 +74,7 @@ def upsert_materials(
                 item.get("link") or item.get("url") or "",
                 item.get("create_time") or item.get("published_at"),
                 metadata_json,
+                store_id,
             ),
         )
         inserted += 1

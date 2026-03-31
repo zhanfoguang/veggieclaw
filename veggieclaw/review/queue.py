@@ -145,13 +145,19 @@ def mark_published(
     """Create a publish_job record for an approved version."""
     initialize(db_path)
     with connect(db_path) as conn:
+        # Pull store_id from the content_version so publish_jobs is correctly isolated
+        row = conn.execute(
+            "SELECT store_id FROM content_versions WHERE id = ?",
+            (content_version_id,),
+        ).fetchone()
+        store_id = int(row["store_id"]) if row else 1
         cursor = conn.execute(
             """
             INSERT INTO publish_jobs
-                (content_version_id, platform, publish_mode, status)
-            VALUES (?, ?, 'manual', 'pending')
+                (content_version_id, platform, publish_mode, status, store_id)
+            VALUES (?, ?, 'manual', 'pending', ?)
             """,
-            (content_version_id, platform or ""),
+            (content_version_id, platform or "", store_id),
         )
         conn.execute(
             "UPDATE content_versions SET status = 'published' WHERE id = ?",

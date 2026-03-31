@@ -108,6 +108,7 @@ def cmd_wechat_sync_index(args: argparse.Namespace) -> None:
             name=account_name,
             account_identifier=fakeid,
             auth_config={"base_url": args.base_url, "auth_key": args.auth_key},
+            store_id=getattr(args, "store_id", 1),
         )
         try:
             _progress(f"[wechat.sync-index] start account={account_name} fakeid={fakeid}")
@@ -119,7 +120,11 @@ def cmd_wechat_sync_index(args: argparse.Namespace) -> None:
                 page_no += 1
                 total_articles += len(batch)
                 total_upserted += upsert_materials(
-                    conn, source_id=source_id, platform="wechat", items=batch
+                    conn,
+                    source_id=source_id,
+                    platform="wechat",
+                    items=batch,
+                    store_id=getattr(args, "store_id", 1),
                 )
                 conn.commit()
                 _progress(
@@ -429,6 +434,7 @@ def _run_write(args: argparse.Namespace, promo_input: Any) -> None:
         db_path=db_path,
         knowledge_limit=getattr(args, "knowledge_limit", 5),
         progress_callback=progress,
+        store_id=getattr(args, "store_id", 1),
     )
 
     result = pipeline.run(promo_input, platforms=platforms)
@@ -640,6 +646,57 @@ def cmd_review_publish(args: argparse.Namespace) -> None:
     })
 
 
+# ── Format commands (xiaohu-wechat-format integration) ───────────────────────
+
+XIAOHU_FORMAT_SCRIPT = Path.home() / ".openclaw" / "services" / "xiaohu-wechat-format" / "scripts" / "format.py"
+
+
+def cmd_format_article(args: argparse.Namespace) -> None:
+    """Format a markdown article (or DB version) with xiaohu-wechat-format."""
+    import subprocess
+
+    if not XIAOHU_FORMAT_SCRIPT.exists():
+        raise SystemExit(
+            f"xiaohu-wechat-format not found at {XIAOHU_FORMAT_SCRIPT}\n"
+            "请先在 OpenClaw 中安装该技能"
+        )
+
+    if args.version_id:
+        # Pull article body from DB, save to temp file
+        db_path = initialize(Path(args.db_path))
+        body = _get_version_body(db_path, args.version_id)
+        title_row = None
+        with connect(db_path) as conn:
+            title_row = conn.execute(
+                "SELECT title FROM content_versions WHERE id = ?", (args.version_id,)
+            ).fetchone()
+        title = title_row["title"] if title_row else f"article_{args.version_id}"
+        tmp_md = Path("/tmp") / f"veggieclaw_v{args.version_id}.md"
+        tmp_md.write_text(body, encoding="utf-8")
+        input_path = str(tmp_md)
+        print(f"[format] 从 DB 读取 version_id={args.version_id} → {tmp_md}", flush=True)
+    elif args.input:
+        input_path = args.input
+    else:
+        raise SystemExit("--version-id 或 --input 必须提供其一")
+
+    cmd = ["python3", str(XIAOHU_FORMAT_SCRIPT), "--input", input_path]
+    if args.theme:
+        cmd += ["--theme", args.theme]
+    else:
+        cmd += ["--gallery"]
+    if args.output_dir:
+        cmd += ["--output", args.output_dir]
+    if args.no_open:
+        cmd += ["--no-open"]
+    if args.recommend:
+        for t in args.recommend.split(","):
+            cmd += ["--recommend", t.strip()]
+
+    print(f"[format] 调用: {' '.join(cmd)}", flush=True)
+    subprocess.run(cmd, check=False)
+
+
 # ── Image generation commands ─────────────────────────────────────────────────
 
 def _get_version_body(db_path: Path, version_id: int) -> str:
@@ -819,6 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync_parser.add_argument("--page-delay-seconds", type=float, default=1.0)
     sync_parser.add_argument("--retry-attempts", type=int, default=4)
     sync_parser.add_argument("--retry-backoff-seconds", type=float, default=3.0)
+    sync_parser.add_argument("--store-id", type=int, default=1, help="store ID for multi-store isolation")
     sync_parser.set_defaults(func=cmd_wechat_sync_index)
 
     list_recent_parser = wechat_subparsers.add_parser(
@@ -921,6 +979,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--input-file", default="", help="path to JSON input file"),
         p.add_argument("--brand-voice", default="", help="override brand voice description"),
         p.add_argument("--owner-notes", default=""),
+        p.add_argument("--store-id", type=int, default=1, help="store ID for multi-store isolation"),
     )
 
     write_dish = write_subparsers.add_parser("dish", help="generate dish promo content")
@@ -991,6 +1050,17 @@ def build_parser() -> argparse.ArgumentParser:
     review_publish.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
     review_publish.add_argument("--platform", default="")
     review_publish.set_defaults(func=cmd_review_publish)
+
+    # ── format (xiaohu-wechat-format) ────────────────────────────────────
+    format_parser = subparsers.add_parser("format", help="排版微信公众号文章（集成 xiaohu-wechat-format）")
+    format_parser.add_argument("--version-id", type=int, default=0, help="从 DB 读取 content_version id")
+    format_parser.add_argument("--input", default="", help="Markdown 文件路径")
+    format_parser.add_argument("--theme", default="", help="直接指定主题（跳过画廊，如 terracotta / newspaper / mint-fresh）")
+    format_parser.add_argument("--output-dir", default="", help="输出目录")
+    format_parser.add_argument("--recommend", default="", help="推荐主题，逗号分隔（如 terracotta,mint-fresh,coffee-house）")
+    format_parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器画廊")
+    format_parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    format_parser.set_defaults(func=cmd_format_article)
 
     # ── image (image generation) ────────────────────────────────────────
     image_parser = subparsers.add_parser("image", help="generate images using baoyu-skills")

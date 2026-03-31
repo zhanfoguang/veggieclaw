@@ -101,6 +101,7 @@ class GenerationPipeline:
         current_season: str = "",
         progress_callback: Optional[Callable[[str], None]] = None,
         generate_cover: bool = True,
+        store_id: int = 1,
     ) -> None:
         self.db_path = db_path
         self._llm = llm
@@ -108,6 +109,7 @@ class GenerationPipeline:
         self.current_season = current_season or _detect_season()
         self.progress = progress_callback or (lambda _: None)
         self.generate_cover = generate_cover
+        self.store_id = store_id
 
     @property
     def llm(self) -> LLMClient:
@@ -152,6 +154,7 @@ class GenerationPipeline:
                 conn,
                 promo_type=promo_type,
                 input_data=promo_input.to_dict(),
+                store_id=self.store_id,
             )
             conn.commit()
 
@@ -170,6 +173,7 @@ class GenerationPipeline:
                     topic=topic,
                     platforms=platforms,
                     result=result,
+                    store_id=self.store_id,
                 )
                 conn.commit()
         except Exception as exc:
@@ -212,6 +216,7 @@ class GenerationPipeline:
         topic: str,
         platforms: List[str],
         result: GenerationResult,
+        store_id: int = 1,
     ) -> GenerationResult:
         material_text = promo_input.to_prompt_text()
         brand_voice = getattr(promo_input, "brand_voice", "温和自然，有生活感，不说教，不过度夸张")
@@ -270,6 +275,7 @@ class GenerationPipeline:
                 "seasonal_fit": seasonal_fit,
                 "material_ids": material_ids,
             },
+            store_id=store_id,
         )
         result.content_project_id = project_id
         update_promo_task(
@@ -325,6 +331,7 @@ class GenerationPipeline:
                 model_name=self.llm.model,
                 source_refs=material_ids,
                 status="pending_review",
+                store_id=store_id,
             )
             create_content_review(conn, content_version_id=wechat_version_id)
             result.wechat_version_id = wechat_version_id
@@ -356,6 +363,7 @@ class GenerationPipeline:
                 model_name=self.llm.model,
                 source_refs=material_ids,
                 status="pending_review",
+                store_id=store_id,
             )
             create_content_review(conn, content_version_id=xhs_version_id)
             result.xiaohongshu_version_id = xhs_version_id

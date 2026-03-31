@@ -273,6 +273,8 @@ def initialize(db_path: Path = DEFAULT_DB_PATH) -> Path:
             conn.execute(statement)
         # Migrate: add review checkpoint columns if missing
         _migrate_review_checkpoints(conn)
+        # Migrate: add store_id for multi-tenant isolation
+        _migrate_store_id(conn)
         conn.commit()
     return db_path
 
@@ -284,6 +286,32 @@ def _migrate_review_checkpoints(conn: sqlite3.Connection) -> None:
     for col in new_cols:
         if col not in cols:
             conn.execute(f"ALTER TABLE content_reviews ADD COLUMN {col} TEXT")
+
+
+# ── Store / multi-tenant migration helpers ────────────────────────────────────
+
+_STORE_TABLES = [
+    "sources",
+    "materials",
+    "content_projects",
+    "content_versions",
+    "publish_jobs",
+    "performance_metrics",
+    "promo_tasks",
+]
+
+
+def _migrate_store_id(conn: sqlite3.Connection) -> None:
+    """Add store_id column to multi-tenant tables if not present."""
+    for table in _STORE_TABLES:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if "store_id" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN store_id INTEGER DEFAULT 1")
+
+
+def get_default_store_id() -> int:
+    """Return the default store ID for single-store usage."""
+    return 1
 
 
 def create_task_run(
@@ -363,13 +391,14 @@ def create_promo_task(
     *,
     promo_type: str,
     input_data: Dict[str, Any],
+    store_id: int = 1,
 ) -> int:
     cursor = conn.execute(
         """
-        INSERT INTO promo_tasks (promo_type, input_json, status)
-        VALUES (?, ?, 'pending')
+        INSERT INTO promo_tasks (promo_type, input_json, status, store_id)
+        VALUES (?, ?, 'pending', ?)
         """,
-        (promo_type, json.dumps(input_data, ensure_ascii=False)),
+        (promo_type, json.dumps(input_data, ensure_ascii=False), store_id),
     )
     return int(cursor.lastrowid)
 
@@ -408,11 +437,12 @@ def create_content_project(
     target_audience: Optional[str] = None,
     goal: Optional[str] = None,
     brief: Optional[Dict[str, Any]] = None,
+    store_id: int = 1,
 ) -> int:
     cursor = conn.execute(
         """
-        INSERT INTO content_projects (topic, platform, target_audience, goal, status, brief_json)
-        VALUES (?, ?, ?, ?, 'in_progress', ?)
+        INSERT INTO content_projects (topic, platform, target_audience, goal, status, brief_json, store_id)
+        VALUES (?, ?, ?, ?, 'in_progress', ?, ?)
         """,
         (
             topic,
@@ -420,6 +450,7 @@ def create_content_project(
             target_audience,
             goal,
             json.dumps(brief, ensure_ascii=False) if brief is not None else None,
+            store_id,
         ),
     )
     return int(cursor.lastrowid)
@@ -436,6 +467,7 @@ def create_content_version(
     model_name: Optional[str] = None,
     source_refs: Optional[Any] = None,
     status: str = "draft",
+    store_id: int = 1,
 ) -> int:
     row = conn.execute(
         "SELECT COALESCE(MAX(version_no), 0) + 1 AS next_v FROM content_versions WHERE project_id = ?",
@@ -446,8 +478,8 @@ def create_content_version(
         """
         INSERT INTO content_versions
             (project_id, version_no, title, body, outline_json, prompt_version,
-             model_name, source_refs_json, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             model_name, source_refs_json, status, store_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             project_id,
@@ -459,6 +491,7 @@ def create_content_version(
             model_name,
             json.dumps(source_refs, ensure_ascii=False) if source_refs is not None else None,
             status,
+            store_id,
         ),
     )
     return int(cursor.lastrowid)

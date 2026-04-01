@@ -23,6 +23,7 @@ VeggieClaw 覆盖素食门店内容运营的完整链路：
 | `veggieclaw/wechat/` | 微信公众号采集（服务管理 / API 客户端 / 入库 / 正文抓取） |
 | `veggieclaw/knowledge/` | FTS5 全文检索 + 素材打标（手动 + LLM 自动） |
 | `veggieclaw/llm/` | LLM 客户端抽象（Anthropic / OpenAI 兼容接口） |
+| `veggieclaw/vision/` | 现场图片分析，把图片转成可写文案素材 |
 | `veggieclaw/generation/` | 9 步内容生成流水线（含自动封面图生成） |
 | `veggieclaw/review/` | 5 检查点审核工作流 |
 | `veggieclaw/image/` | 图片生成（封面图 / 小红书图文系列 / 文章配图） |
@@ -58,6 +59,10 @@ veggieclaw kb autolabel
 veggieclaw write dish --input-file examples/dish_example.json --platform both
 veggieclaw write store --store-name "青蔬小筑"
 veggieclaw write campaign --campaign-name "春季尝鲜周"
+
+# 现场图驱动写文案
+veggieclaw write dish --image ./photos/dish-1.jpg --image ./photos/dish-2.jpg --image-context "新品试菜现场" --platform xiaohongshu
+veggieclaw write store --image ./photos/store.jpg --image-context "周末午市实拍"
 
 # 审核
 veggieclaw review list
@@ -107,7 +112,7 @@ LLM_MODEL=             # 模型名称
 - **Python 3.9+**，纯标准库 + 可选 anthropic SDK
 - **SQLite**（14 张表 + FTS5 全文索引）
 - **baoyu-skills**（TypeScript 图片生成脚本，npx 调用）
-- 支持多种 LLM 后端和图片生成 Provider
+- 支持多种 LLM 后端、图片理解和图片生成 Provider
 
 ## Project Structure
 

@@ -4,6 +4,8 @@ from .xhs import (
     shorten_title,
     check_xhs_login,
     publish_xhs,
+    fetch_xhs_user_notes,
+    match_notes_to_publish_jobs,
 )
 
 __all__ = [
@@ -12,4 +14,6 @@ __all__ = [
     "shorten_title",
     "check_xhs_login",
     "publish_xhs",
+    "fetch_xhs_user_notes",
+    "match_notes_to_publish_jobs",
 ]

@@ -112,6 +112,7 @@ def build_xhs_content(
     full_body: str,
     hook: Optional[str] = None,
     extra_tags: Optional[List[str]] = None,
+    title: Optional[str] = None,
 ) -> XhsPost:
     """Convert full-length article body into a Xiaohongshu post.
 
@@ -169,12 +170,14 @@ def build_xhs_content(
     # Auto-select tags
     auto_tags = _infer_tags(full_body)
 
-    # Build title from first meaningful phrase (raw hook, not truncated display)
-    title_candidate = raw_hook[:30].replace('\n', ' ').strip()
-    title = shorten_title(title_candidate, max_units=36)
+    # Prefer an explicitly curated title when present; fall back to the first hook.
+    title_candidate = re.sub(r"\s+", " ", (title or "")).strip()
+    if not title_candidate:
+        title_candidate = raw_hook[:30].replace('\n', ' ').strip()
+    publish_title = shorten_title(title_candidate, max_units=36)
 
     return XhsPost(
-        title=title,
+        title=publish_title,
         content=raw_content,
         tags=(extra_tags or []) + auto_tags[:8],
         image_paths=[],
@@ -269,3 +272,53 @@ def publish_xhs(post: XhsPost, browser_path: str = "") -> dict:
             'error': result.stdout.strip() or result.stderr.strip(),
             'returncode': result.returncode,
         }
+
+
+# ── Stats fetching ──────────────────────────────────────────────────────────
+
+def fetch_xhs_user_notes(limit: int = 20) -> dict:
+    """Fetch the current user's published Xiaohongshu notes via xhs-mcp.
+
+    Returns dict with 'data' (list of note dicts) from xhs-mcp usernote list.
+    """
+    cmd = ['xhs-mcp', 'usernote', 'list', '--compact', '-l', str(limit)]
+    env = _xhs_env()
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    import json
+    try:
+        return json.loads(result.stdout.strip())
+    except Exception:
+        return {'success': False, 'error': result.stdout.strip() or result.stderr}
+
+
+def match_notes_to_publish_jobs(
+    xhs_notes: list,
+    publish_jobs: list,
+) -> list:
+    """Match xhs notes to publish_jobs by note_id in result_json.
+
+    Returns list of (publish_job_id, xhs_note) matches.
+    """
+    import json
+    matched = []
+    # Build a dict of note_id -> xhs_note
+    notes_by_id = {n.get('id'): n for n in xhs_notes}
+
+    for job in publish_jobs:
+        result_json_str = job.get('result_json', '')
+        if not result_json_str:
+            continue
+        try:
+            result = json.loads(result_json_str) if isinstance(result_json_str, str) else result_json_str
+        except Exception:
+            continue
+        note_id = result.get('note_id')
+        if note_id and note_id in notes_by_id:
+            matched.append((job['id'], notes_by_id[note_id]))
+    return matched

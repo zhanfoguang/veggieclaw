@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from .config import DEFAULT_DB_PATH, DEFAULT_WECHAT_SERVICE_URL
 from .db import (
@@ -28,6 +29,84 @@ def _print(data: Dict[str, Any]) -> None:
 
 def _progress(message: str) -> None:
     print(message, flush=True)
+
+
+def _normalize_publish_text(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip())
+
+
+def _merge_multiline_text(existing: str, addition: str) -> str:
+    left = (existing or "").strip()
+    right = (addition or "").strip()
+    if left and right:
+        return left + "\n" + right
+    return left or right
+
+
+def _collect_image_args(args: argparse.Namespace) -> List[str]:
+    raw_items = getattr(args, "image", None) or []
+    paths: List[str] = []
+    for item in raw_items:
+        for piece in str(item).split(","):
+            path = piece.strip()
+            if path:
+                paths.append(path)
+    return paths
+
+
+def _default_topic_from_images(promo_type: str, subject_guess: str) -> str:
+    if subject_guess:
+        return subject_guess
+    if promo_type == "dish":
+        return "现场菜品随拍"
+    if promo_type == "store":
+        return "门店现场随拍"
+    return "现场活动随拍"
+
+
+def _analyze_write_images(args: argparse.Namespace, *, promo_type: str) -> Dict[str, Any]:
+    image_paths = _collect_image_args(args)
+    if not image_paths:
+        return {}
+
+    from .vision import analyze_promo_images
+
+    analysis = analyze_promo_images(
+        image_paths,
+        promo_type=promo_type,
+        extra_context=getattr(args, "image_context", "") or "",
+    )
+    setattr(args, "_image_analysis", analysis)
+    return analysis
+
+
+def _apply_image_analysis_to_input(
+    promo_input: Any,
+    *,
+    promo_type: str,
+    analysis: Dict[str, Any],
+    image_context: str = "",
+) -> None:
+    if not analysis:
+        return
+
+    from .vision import format_promo_image_brief
+
+    field_map = {
+        "dish": "image_assets",
+        "store": "environment_photos",
+        "campaign": "campaign_assets",
+    }
+    target_field = field_map[promo_type]
+    existing = getattr(promo_input, target_field, "") or ""
+    brief = format_promo_image_brief(analysis)
+    setattr(promo_input, target_field, _merge_multiline_text(existing, brief))
+
+    if image_context:
+        promo_input.owner_notes = _merge_multiline_text(
+            getattr(promo_input, "owner_notes", "") or "",
+            f"图片补充上下文：{image_context}",
+        )
 
 
 def cmd_db_init(args: argparse.Namespace) -> None:
@@ -472,6 +551,10 @@ def _run_write(args: argparse.Namespace, promo_input: Any) -> None:
     if result.errors:
         output["errors"] = result.errors
 
+    image_analysis = getattr(args, "_image_analysis", None)
+    if image_analysis:
+        output["image_analysis"] = image_analysis
+
     _print(output)
 
 
@@ -499,19 +582,53 @@ def _save_drafts(output_dir: Path, result: Any) -> None:
     )
 
 
+def cmd_write_preview_image(args: argparse.Namespace) -> None:
+    from .vision import generate_image_copy_preview
+
+    image_paths = _collect_image_args(args)
+    if not image_paths:
+        raise SystemExit("error: at least one --image is required")
+
+    platforms = [args.platform] if args.platform != "both" else ["wechat", "xiaohongshu"]
+    result = generate_image_copy_preview(
+        image_paths,
+        promo_type=args.preview_type,
+        platforms=platforms,
+        image_context=args.image_context or "",
+        subject_hint=args.subject_hint or "",
+        brand_voice=args.brand_voice or "温和自然，有生活感，不说教，不过度夸张",
+        owner_notes=args.owner_notes or "",
+    )
+    _print(
+        {
+            "ok": True,
+            "preview_type": args.preview_type,
+            "platforms": platforms,
+            **result,
+        }
+    )
+
+
 def cmd_write_dish(args: argparse.Namespace) -> None:
     from .generation.inputs import DishPromoInput
+
+    image_analysis = _analyze_write_images(args, promo_type="dish")
 
     if args.input_file:
         promo_input = DishPromoInput.from_json(Path(args.input_file).read_text(encoding="utf-8"))
     else:
-        if not args.dish_name:
+        dish_name = args.dish_name or (
+            _default_topic_from_images("dish", image_analysis.get("subject_guess", ""))
+            if image_analysis else ""
+        )
+        if not dish_name:
             raise SystemExit(
                 "error: --dish-name is required when --input-file is not provided\n"
-                "  tip: pass a JSON file with --input-file, see examples/ for templates"
+                "  tip: pass a JSON file with --input-file, see examples/ for templates\n"
+                "  or pass --image so the system can infer a temporary主题名 from现场图片"
             )
         promo_input = DishPromoInput(
-            dish_name=args.dish_name,
+            dish_name=dish_name,
             dish_subtitle=args.dish_subtitle or "",
             ingredients=args.ingredients or "",
             taste_profile=args.taste_profile or "",
@@ -521,22 +638,35 @@ def cmd_write_dish(args: argparse.Namespace) -> None:
             brand_voice=args.brand_voice or "温和自然，有生活感，不说教，不过度夸张",
             platform=args.platform,
         )
+    _apply_image_analysis_to_input(
+        promo_input,
+        promo_type="dish",
+        analysis=image_analysis,
+        image_context=args.image_context or "",
+    )
     _run_write(args, promo_input)
 
 
 def cmd_write_store(args: argparse.Namespace) -> None:
     from .generation.inputs import StorePromoInput
 
+    image_analysis = _analyze_write_images(args, promo_type="store")
+
     if args.input_file:
         promo_input = StorePromoInput.from_json(Path(args.input_file).read_text(encoding="utf-8"))
     else:
-        if not args.store_name:
+        store_name = args.store_name or (
+            _default_topic_from_images("store", image_analysis.get("subject_guess", ""))
+            if image_analysis else ""
+        )
+        if not store_name:
             raise SystemExit(
                 "error: --store-name is required when --input-file is not provided\n"
-                "  tip: pass a JSON file with --input-file, see examples/ for templates"
+                "  tip: pass a JSON file with --input-file, see examples/ for templates\n"
+                "  or pass --image so the system can build a现场门店内容草稿"
             )
         promo_input = StorePromoInput(
-            store_name=args.store_name,
+            store_name=store_name,
             store_tagline=args.store_tagline or "",
             brand_story=args.brand_story or "",
             atmosphere_keywords=args.atmosphere_keywords or "",
@@ -545,24 +675,37 @@ def cmd_write_store(args: argparse.Namespace) -> None:
             brand_voice=args.brand_voice or "温和自然，有生活感，不说教，不过度夸张",
             platform=args.platform,
         )
+    _apply_image_analysis_to_input(
+        promo_input,
+        promo_type="store",
+        analysis=image_analysis,
+        image_context=args.image_context or "",
+    )
     _run_write(args, promo_input)
 
 
 def cmd_write_campaign(args: argparse.Namespace) -> None:
     from .generation.inputs import CampaignPromoInput
 
+    image_analysis = _analyze_write_images(args, promo_type="campaign")
+
     if args.input_file:
         promo_input = CampaignPromoInput.from_json(
             Path(args.input_file).read_text(encoding="utf-8")
         )
     else:
-        if not args.campaign_name:
+        campaign_name = args.campaign_name or (
+            _default_topic_from_images("campaign", image_analysis.get("subject_guess", ""))
+            if image_analysis else ""
+        )
+        if not campaign_name:
             raise SystemExit(
                 "error: --campaign-name is required when --input-file is not provided\n"
-                "  tip: pass a JSON file with --input-file, see examples/ for templates"
+                "  tip: pass a JSON file with --input-file, see examples/ for templates\n"
+                "  or pass --image so the system can从现场图里先提炼活动主题"
             )
         promo_input = CampaignPromoInput(
-            campaign_name=args.campaign_name,
+            campaign_name=campaign_name,
             campaign_type=args.campaign_type or "",
             target_audience=args.target_audience or "",
             offer_details=args.offer_details or "",
@@ -572,6 +715,12 @@ def cmd_write_campaign(args: argparse.Namespace) -> None:
             brand_voice=args.brand_voice or "温和自然，有生活感，不说教，不过度夸张",
             platform=args.platform,
         )
+    _apply_image_analysis_to_input(
+        promo_input,
+        promo_type="campaign",
+        analysis=image_analysis,
+        image_context=args.image_context or "",
+    )
     _run_write(args, promo_input)
 
 
@@ -699,33 +848,117 @@ def cmd_format_article(args: argparse.Namespace) -> None:
 
 # ── Publish commands (xhs-mcp integration) ────────────────────────────────────
 
+def _find_xhs_duplicate_candidates(
+    db_path: Path,
+    *,
+    post_title: str,
+    post_content: str,
+    limit: int = 20,
+) -> list[Dict[str, Any]]:
+    from .publish import build_xhs_content
+
+    target_title = _normalize_publish_text(post_title)
+    target_content = _normalize_publish_text(post_content)
+
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                pj.id,
+                pj.content_version_id,
+                pj.platform,
+                pj.status,
+                pj.published_at,
+                pj.result_json,
+                cv.title AS version_title,
+                cv.body AS version_body
+            FROM publish_jobs pj
+            JOIN content_versions cv ON cv.id = pj.content_version_id
+            WHERE pj.platform = 'xiaohongshu'
+              AND pj.status = 'published'
+            ORDER BY COALESCE(pj.published_at, pj.created_at) DESC, pj.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    matches = []
+    for row in rows:
+        result_json = json.loads(row["result_json"]) if row["result_json"] else {}
+        submitted_title = result_json.get("submitted_title")
+        submitted_content = result_json.get("submitted_content")
+        if submitted_title or submitted_content:
+            compare_title = str(submitted_title or "")
+            compare_content = str(submitted_content or "")
+            source = "submitted_snapshot"
+        else:
+            rebuilt = build_xhs_content(
+                full_body=row["version_body"] or "",
+                title=row["version_title"] or "",
+            )
+            compare_title = rebuilt.title
+            compare_content = rebuilt.content
+            source = "reconstructed_from_version"
+
+        normalized_title = _normalize_publish_text(compare_title)
+        normalized_content = _normalize_publish_text(compare_content)
+        same_title = normalized_title == target_title
+        same_content = normalized_content == target_content
+        if not same_title and not same_content:
+            continue
+
+        matches.append(
+            {
+                "job_id": row["id"],
+                "content_version_id": row["content_version_id"],
+                "published_at": row["published_at"],
+                "note_id": result_json.get("note_id"),
+                "url": result_json.get("url"),
+                "match_type": "title+content" if same_title and same_content else (
+                    "content_only" if same_content else "title_only"
+                ),
+                "compare_source": source,
+                "title": compare_title,
+            }
+        )
+    return matches
+
 def cmd_publish_xhs(args: argparse.Namespace) -> None:
     """Build a Xiaohongshu post and publish via xhs-mcp."""
-    from .publish import build_xhs_content, check_xhs_login, publish_xhs
-
-    # Check login status first (skip for dry-run)
-    if not args.dry_run:
-        login_status = check_xhs_login()
-        if not login_status.get('logged_in'):
-            raise SystemExit(
-                "未登录小红书，请先运行:\n"
-                "  xhs-mcp login\n"
-                "（会打开浏览器扫码登录，登录成功后再重试）"
-            )
+    from .publish import build_xhs_content, publish_xhs
 
     db_path = initialize(Path(args.db_path))
+    from .db import update_publish_job
+
+    version_id = args.version_id
 
     # Load content
-    if args.version_id:
-        body = _get_version_body(db_path, args.version_id)
+    if version_id:
+        body = _get_version_body(db_path, version_id)
         with connect(db_path) as conn:
             row = conn.execute(
-                "SELECT title FROM content_versions WHERE id = ?", (args.version_id,)
+                "SELECT title FROM content_versions WHERE id = ?", (version_id,)
             ).fetchone()
         orig_title = row['title'] if row else ''
+        # Find associated cover image for this version
+        image_paths = []
+        if not args.cover_image:
+            with connect(db_path) as conn:
+                img_row = conn.execute(
+                    "SELECT image_path FROM content_images "
+                    "WHERE content_version_id = ? AND image_type = 'cover' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (version_id,),
+                ).fetchone()
+                if img_row:
+                    image_paths = [img_row['image_path']]
+        else:
+            image_paths = [args.cover_image]
     elif args.input:
         body = Path(args.input).read_text(encoding='utf-8')
         orig_title = Path(args.input).stem
+        image_paths = [args.cover_image] if args.cover_image else []
+        version_id = None
     else:
         raise SystemExit("--version-id 或 --input 必须提供其一")
 
@@ -736,7 +969,19 @@ def cmd_publish_xhs(args: argparse.Namespace) -> None:
     post = build_xhs_content(
         full_body=body,
         extra_tags=extra_tags,
+        title=orig_title,
     )
+    if image_paths:
+        post.image_paths = image_paths
+
+    duplicate_candidates = _find_xhs_duplicate_candidates(
+        db_path,
+        post_title=post.title,
+        post_content=post.content,
+    )
+    blocking_duplicates = [
+        item for item in duplicate_candidates if item["match_type"] in {"title+content", "content_only"}
+    ]
 
     # Show preview
     print(f"=== 小红书预览 ===")
@@ -745,6 +990,14 @@ def cmd_publish_xhs(args: argparse.Namespace) -> None:
     print(post.content)
     print(f"话题标签: {' '.join('#'+t for t in post.tags)}")
     print(f"图片: {post.image_paths or '无'}")
+    if duplicate_candidates:
+        print("重复检测:")
+        for item in duplicate_candidates:
+            print(
+                f"- 命中 {item['match_type']} | job={item['job_id']} | "
+                f"version={item['content_version_id']} | {item['published_at'] or 'unknown'} | "
+                f"{item['compare_source']} | {item['title']}"
+            )
     print(f"================")
 
     if args.dry_run:
@@ -755,12 +1008,313 @@ def cmd_publish_xhs(args: argparse.Namespace) -> None:
             "content_len": len(post.content),
             "tags": post.tags,
             "images": post.image_paths,
+            "duplicate_candidates": duplicate_candidates,
         })
         return
 
-    # Publish
+    if blocking_duplicates and not args.allow_duplicate:
+        raise SystemExit(
+            "检测到与近期已发布内容重复的小红书文案，已阻止发布。\n"
+            "先运行 `publish audit --job-id <id>` 核对历史发布，"
+            "若确认要重复发布，再显式加 `--allow-duplicate`。"
+        )
+
+    # Publish (xhs-mcp handles auth; raise if it fails)
     result = publish_xhs(post)
+    if not result.get('success'):
+        raise SystemExit(f"发布失败: {result.get('error', result)}")
+
+    # Write publish record back to DB
+    if version_id:
+        import datetime
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with connect(db_path) as conn:
+            update_publish_job(
+                conn,
+                content_version_id=version_id,
+                platform="xiaohongshu",
+                status="published",
+                result_json={
+                    "note_id": result.get("noteId"),
+                    "url": result.get("url"),
+                    "title": result.get("title"),
+                    "image_count": result.get("imageCount"),
+                    "tags": result.get("tags"),
+                    "submitted_title": post.title,
+                    "submitted_content": post.content,
+                    "submitted_tags": post.tags,
+                    "submitted_images": post.image_paths,
+                },
+                published_at=now,
+            )
+            # Update content_version status
+            conn.execute(
+                "UPDATE content_versions SET status = 'published' WHERE id = ?",
+                (version_id,),
+            )
+            conn.commit()
+
     _print({"ok": True, "action": "published", "xhs_result": result})
+
+
+# ── XHS Stats commands ─────────────────────────────────────────────────────────
+
+def cmd_xhs_stats(args: argparse.Namespace) -> None:
+    """Fetch Xiaohongshu stats for published notes and store in DB."""
+    import datetime
+
+    from .publish import fetch_xhs_user_notes, match_notes_to_publish_jobs
+
+    db_path = initialize(Path(args.db_path))
+    from .db import connect, get_publish_jobs_with_xhs, upsert_performance_metrics
+
+    def _to_int(value: object) -> Optional[int]:
+        if value is None or value == "":
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    # 1. Fetch notes from Xiaohongshu
+    notes_result = fetch_xhs_user_notes(limit=args.limit)
+    if not notes_result.get('success'):
+        raise SystemExit(f"获取小红书笔记失败: {notes_result.get('error')}")
+
+    xhs_notes = notes_result.get('data', [])
+    if not xhs_notes:
+        _print({"ok": True, "message": "小红书暂无已发布笔记"})
+        return
+
+    # 2. Find matching publish_jobs in DB
+    with connect(db_path) as conn:
+        publish_jobs = get_publish_jobs_with_xhs(conn, limit=args.limit)
+    jobs_by_id = {job["id"]: job for job in publish_jobs}
+
+    # 3. Match by note_id
+    matched = match_notes_to_publish_jobs(xhs_notes, publish_jobs)
+
+    # 4. Write stats to DB
+    rows_updated = 0
+    captured_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    warnings = []
+    engagement_groups: dict[tuple[object, object, object, object], list[str]] = {}
+    for job_id, note in matched:
+        engagement_key = (
+            note.get('likeCount'),
+            note.get('commentCount'),
+            note.get('shareCount'),
+            note.get('collectCount'),
+        )
+        note_id = str(note.get('id') or "")
+        engagement_groups.setdefault(engagement_key, []).append(note_id)
+
+        with connect(db_path) as conn:
+            upsert_performance_metrics(
+                conn,
+                publish_job_id=job_id,
+                likes=_to_int(note.get('likeCount')),
+                comments=_to_int(note.get('commentCount')),
+                shares=_to_int(note.get('shareCount')),
+                favorites=_to_int(note.get('collectCount')),
+                views=None,  # Xiaohongshu API doesn't expose views for own notes
+                raw_json=note,
+                captured_at=captured_at,
+                store_id=jobs_by_id.get(job_id, {}).get("store_id"),
+            )
+            conn.commit()
+        rows_updated += 1
+
+    for counts, note_ids in engagement_groups.items():
+        if len(note_ids) > 1 and any(value not in (None, 0) for value in counts):
+            warnings.append(
+                f"多条笔记返回了完全相同的互动数据 {counts}，建议人工复核 xhs-mcp 返回值: {', '.join(note_ids)}"
+            )
+
+    _print({
+        "ok": True,
+        "notes_found": len(xhs_notes),
+        "matched_to_db": len(matched),
+        "stats_updated": rows_updated,
+        "notes": [
+            {
+                "id": n.get('id'),
+                "title": n.get('title'),
+                "likes": n.get('likeCount'),
+                "comments": n.get('commentCount'),
+                "collects": n.get('collectCount'),
+                "published_at": n.get('publishTime'),
+            }
+            for n in xhs_notes
+        ],
+        "warnings": warnings,
+    })
+
+
+def _truncate_text(value: str, limit: int = 240) -> str:
+    text = (value or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+def cmd_publish_audit(args: argparse.Namespace) -> None:
+    """Inspect publish jobs and compare submitted payload vs current reconstruction."""
+    from .publish import build_xhs_content
+
+    db_path = initialize(Path(args.db_path))
+
+    with connect(db_path) as conn:
+        if args.job_id:
+            row = conn.execute(
+                """
+                SELECT
+                    pj.id,
+                    pj.content_version_id,
+                    pj.platform,
+                    pj.status,
+                    pj.publish_mode,
+                    pj.published_at,
+                    pj.created_at,
+                    pj.result_json,
+                    pj.store_id,
+                    cv.title AS version_title,
+                    cv.body AS version_body,
+                    cv.status AS version_status
+                FROM publish_jobs pj
+                JOIN content_versions cv ON cv.id = pj.content_version_id
+                WHERE pj.id = ?
+                """,
+                (args.job_id,),
+            ).fetchone()
+            if not row:
+                raise SystemExit(f"publish job {args.job_id} not found")
+
+            image_rows = conn.execute(
+                """
+                SELECT image_path
+                FROM content_images
+                WHERE content_version_id = ? AND image_type = 'cover'
+                ORDER BY id DESC
+                """,
+                (row["content_version_id"],),
+            ).fetchall()
+            image_paths = [item["image_path"] for item in image_rows]
+
+            metric_row = conn.execute(
+                """
+                SELECT likes, comments, shares, favorites, views, captured_at
+                FROM performance_metrics
+                WHERE publish_job_id = ?
+                ORDER BY captured_at DESC, id DESC
+                LIMIT 1
+                """,
+                (args.job_id,),
+            ).fetchone()
+
+        else:
+            rows = conn.execute(
+                """
+                SELECT
+                    pj.id,
+                    pj.content_version_id,
+                    pj.platform,
+                    pj.status,
+                    pj.published_at,
+                    pj.result_json,
+                    cv.title AS version_title
+                FROM publish_jobs pj
+                JOIN content_versions cv ON cv.id = pj.content_version_id
+                ORDER BY COALESCE(pj.published_at, pj.created_at) DESC, pj.id DESC
+                LIMIT ?
+                """,
+                (args.limit,),
+            ).fetchall()
+
+            items = []
+            for row in rows:
+                result_json = json.loads(row["result_json"]) if row["result_json"] else {}
+                items.append(
+                    {
+                        "job_id": row["id"],
+                        "content_version_id": row["content_version_id"],
+                        "platform": row["platform"],
+                        "status": row["status"],
+                        "published_at": row["published_at"],
+                        "version_title": row["version_title"],
+                        "note_id": result_json.get("note_id"),
+                        "url": result_json.get("url"),
+                        "has_submitted_snapshot": bool(result_json.get("submitted_content")),
+                    }
+                )
+
+            _print({"ok": True, "mode": "list", "count": len(items), "items": items})
+            return
+
+    result_json = json.loads(row["result_json"]) if row["result_json"] else {}
+    current_post = build_xhs_content(
+        full_body=row["version_body"] or "",
+        title=row["version_title"] or "",
+    )
+    if image_paths:
+        current_post.image_paths = image_paths
+
+    submitted_title = result_json.get("submitted_title")
+    submitted_content = result_json.get("submitted_content")
+    submitted_tags = result_json.get("submitted_tags") or []
+    submitted_images = result_json.get("submitted_images") or []
+    has_snapshot = bool(submitted_title or submitted_content or submitted_images)
+
+    warnings = []
+    if not has_snapshot:
+        warnings.append("这条历史发布记录没有保存 submitted_* 快照，无法 100% 还原当时实际发出的正文。")
+
+    _print(
+        {
+            "ok": True,
+            "mode": "detail",
+            "job": {
+                "id": row["id"],
+                "content_version_id": row["content_version_id"],
+                "platform": row["platform"],
+                "status": row["status"],
+                "publish_mode": row["publish_mode"],
+                "published_at": row["published_at"],
+                "created_at": row["created_at"],
+                "store_id": row["store_id"],
+                "note_id": result_json.get("note_id"),
+                "url": result_json.get("url"),
+            },
+            "source_version": {
+                "title": row["version_title"],
+                "status": row["version_status"],
+                "body_preview": _truncate_text(row["version_body"] or "", limit=420),
+                "cover_images": image_paths,
+            },
+            "submitted_snapshot": {
+                "available": has_snapshot,
+                "title": submitted_title,
+                "content_preview": _truncate_text(submitted_content or "", limit=420),
+                "tags": submitted_tags,
+                "images": submitted_images,
+            },
+            "current_reconstruction": {
+                "title": current_post.title,
+                "content_preview": _truncate_text(current_post.content, limit=420),
+                "tags": current_post.tags,
+                "images": current_post.image_paths,
+            },
+            "comparison": {
+                "title_same": submitted_title == current_post.title if has_snapshot else None,
+                "content_same": submitted_content == current_post.content if has_snapshot else None,
+                "images_same": submitted_images == current_post.image_paths if has_snapshot else None,
+                "platform_returned_title": result_json.get("title"),
+                "platform_returned_tags": result_json.get("tags"),
+            },
+            "latest_metrics": dict(metric_row) if metric_row else None,
+            "warnings": warnings,
+        }
+    )
 
 
 # ── Image generation commands ─────────────────────────────────────────────────
@@ -1045,6 +1599,17 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--input-file", default="", help="path to JSON input file"),
         p.add_argument("--brand-voice", default="", help="override brand voice description"),
         p.add_argument("--owner-notes", default=""),
+        p.add_argument(
+            "--image",
+            action="append",
+            default=[],
+            help="现场图片路径，可重复传入多个，也支持单次逗号分隔多个路径",
+        ),
+        p.add_argument(
+            "--image-context",
+            default="",
+            help="给图片补充一点人工上下文，帮助模型避免误判（如 门店午市实拍 / 新品试菜现场）",
+        ),
         p.add_argument("--store-id", type=int, default=1, help="store ID for multi-store isolation"),
     )
 
@@ -1076,6 +1641,39 @@ def build_parser() -> argparse.ArgumentParser:
     write_campaign.add_argument("--emotional-hook", default="")
     write_campaign.add_argument("--seasonal-context", default="")
     write_campaign.set_defaults(func=cmd_write_campaign)
+
+    write_preview = write_subparsers.add_parser(
+        "preview-image",
+        help="只基于现场图片生成文案预览，不入库",
+    )
+    write_preview.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    write_preview.add_argument(
+        "--platform",
+        default="xiaohongshu",
+        choices=["wechat", "xiaohongshu", "both"],
+        help="预览目标平台",
+    )
+    write_preview.add_argument(
+        "--preview-type",
+        default="dish",
+        choices=["dish", "store", "campaign"],
+        help="现场图片对应的内容类型",
+    )
+    write_preview.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        help="现场图片路径，可重复传入多个，也支持单次逗号分隔多个路径",
+    )
+    write_preview.add_argument(
+        "--image-context",
+        default="",
+        help="给图片补充一点人工上下文，帮助模型避免误判（如 门店午市实拍 / 新品试菜现场）",
+    )
+    write_preview.add_argument("--subject-hint", default="", help="主题提示，如 菜名 / 门店名 / 活动主题")
+    write_preview.add_argument("--brand-voice", default="", help="override brand voice description")
+    write_preview.add_argument("--owner-notes", default="")
+    write_preview.set_defaults(func=cmd_write_preview_image)
 
     # ── review ───────────────────────────────────────────────────────────
     review_parser = subparsers.add_parser("review", help="content review workflow")
@@ -1138,10 +1736,32 @@ def build_parser() -> argparse.ArgumentParser:
     publish_xhs_sub.add_argument("--input", default="", help="Markdown 文件路径")
     publish_xhs_sub.add_argument("--tags", default="",
                                   help="额外话题标签，逗号分隔（如 素食料理,健康饮食）")
+    publish_xhs_sub.add_argument("--cover-image", default="",
+                                  help="封面图片路径（自动从 DB 关联的 cover 图）")
+    publish_xhs_sub.add_argument("--allow-duplicate", action="store_true",
+                                  help="允许与近期已发布的小红书内容重复，默认会阻止重复正文发布")
     publish_xhs_sub.add_argument("--dry-run", action="store_true",
                                   help="仅预览，不实际发布")
     publish_xhs_sub.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
     publish_xhs_sub.set_defaults(func=cmd_publish_xhs)
+
+    publish_stats_sub = publish_subparsers.add_parser(
+        "stats", help="采集小红书笔记表现数据（点赞/评论/收藏/分享）并入库"
+    )
+    publish_stats_sub.add_argument("--limit", type=int, default=20,
+                                    help="采集最近 N 条笔记（默认 20）")
+    publish_stats_sub.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    publish_stats_sub.set_defaults(func=cmd_xhs_stats)
+
+    publish_audit_sub = publish_subparsers.add_parser(
+        "audit", help="查看发布记录与发布快照，审计是否发串/发重"
+    )
+    publish_audit_sub.add_argument("--job-id", type=int, default=0,
+                                   help="查看单条 publish_job 详情")
+    publish_audit_sub.add_argument("--limit", type=int, default=10,
+                                   help="未指定 --job-id 时，列出最近 N 条发布记录")
+    publish_audit_sub.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    publish_audit_sub.set_defaults(func=cmd_publish_audit)
 
     # ── image (image generation) ────────────────────────────────────────
     image_parser = subparsers.add_parser("image", help="generate images using baoyu-skills")

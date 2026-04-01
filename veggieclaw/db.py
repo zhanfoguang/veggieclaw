@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from .config import DEFAULT_DB_PATH, ensure_runtime_dirs
 
@@ -429,6 +429,60 @@ def update_promo_task(
     )
 
 
+def update_publish_job(
+    conn: sqlite3.Connection,
+    *,
+    content_version_id: int,
+    platform: str,
+    status: str = "published",
+    result_json: Optional[Dict[str, Any]] = None,
+    published_at: Optional[str] = None,
+) -> Optional[int]:
+    """Update or insert a publish_job record after successful publishing."""
+    # Check if a pending job exists for this version+platform
+    row = conn.execute(
+        "SELECT id FROM publish_jobs WHERE content_version_id = ? AND platform = ? ORDER BY id DESC LIMIT 1",
+        (content_version_id, platform),
+    ).fetchone()
+
+    if row:
+        conn.execute(
+            "UPDATE publish_jobs SET status = ?, result_json = ?, published_at = COALESCE(?, published_at) WHERE id = ?",
+            (
+                status,
+                json.dumps(result_json, ensure_ascii=False) if result_json is not None else None,
+                published_at,
+                row["id"],
+            ),
+        )
+        conn.commit()
+        return int(row["id"])
+    else:
+        # No existing job, create one
+        cursor = conn.execute(
+            "SELECT store_id FROM content_versions WHERE id = ?",
+            (content_version_id,),
+        ).fetchone()
+        store_id = int(cursor["store_id"]) if cursor else 1
+        cursor2 = conn.execute(
+            """
+            INSERT INTO publish_jobs
+                (content_version_id, platform, publish_mode, status, result_json, published_at, store_id)
+            VALUES (?, ?, 'cli', ?, ?, ?, ?)
+            """,
+            (
+                content_version_id,
+                platform,
+                status,
+                json.dumps(result_json, ensure_ascii=False) if result_json is not None else None,
+                published_at,
+                store_id,
+            ),
+        )
+        conn.commit()
+        return int(cursor2.lastrowid)
+
+
 def create_content_project(
     conn: sqlite3.Connection,
     *,
@@ -583,6 +637,194 @@ def create_content_image(
         ),
     )
     return int(cursor.lastrowid)
+
+
+def upsert_performance_metrics(
+    conn: sqlite3.Connection,
+    *,
+    publish_job_id: int,
+    views: Optional[int] = None,
+    likes: Optional[int] = None,
+    comments: Optional[int] = None,
+    shares: Optional[int] = None,
+    favorites: Optional[int] = None,
+    raw_json: Optional[Dict[str, Any]] = None,
+    captured_at: Optional[str] = None,
+    store_id: Optional[int] = None,
+) -> int:
+    """Insert or update performance metrics for a publish job.
+
+    If metrics already exist for this publish_job_id today, update them.
+    """
+    if not captured_at:
+        import datetime
+
+        captured_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    snapshot_date = captured_at[:10]
+
+    if store_id is None:
+        row = conn.execute(
+            "SELECT store_id FROM publish_jobs WHERE id = ?",
+            (publish_job_id,),
+        ).fetchone()
+        store_id = int(row["store_id"]) if row and row["store_id"] is not None else 1
+
+    existing = conn.execute(
+        """
+        SELECT id
+        FROM performance_metrics
+        WHERE publish_job_id = ?
+          AND substr(captured_at, 1, 10) = ?
+        ORDER BY captured_at DESC, id DESC
+        LIMIT 1
+        """,
+        (publish_job_id, snapshot_date),
+    ).fetchone()
+
+    payload = json.dumps(raw_json, ensure_ascii=False) if raw_json is not None else None
+    if existing:
+        conn.execute(
+            """
+            UPDATE performance_metrics
+            SET captured_at = ?,
+                views = ?,
+                likes = ?,
+                comments = ?,
+                shares = ?,
+                favorites = ?,
+                raw_json = ?,
+                store_id = ?
+            WHERE id = ?
+            """,
+            (
+                captured_at,
+                views,
+                likes,
+                comments,
+                shares,
+                favorites,
+                payload,
+                store_id,
+                existing["id"],
+            ),
+        )
+        return int(existing["id"])
+
+    cursor = conn.execute(
+        """
+        INSERT INTO performance_metrics
+            (publish_job_id, captured_at, views, likes, comments, shares, favorites, raw_json, store_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            publish_job_id,
+            captured_at,
+            views,
+            likes,
+            comments,
+            shares,
+            favorites,
+            payload,
+            store_id,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def get_publish_jobs_with_xhs(conn: sqlite3.Connection, limit: int = 20) -> List[Dict[str, Any]]:
+    """Return publish_jobs for Xiaohongshu that have a note_id in result_json."""
+    rows = conn.execute(
+        """
+        SELECT
+            pj.id,
+            pj.content_version_id,
+            pj.platform,
+            pj.result_json,
+            pj.published_at,
+            pj.store_id,
+            cv.title,
+            cv.body
+        FROM publish_jobs pj
+        JOIN content_versions cv ON cv.id = pj.content_version_id
+        WHERE pj.platform = 'xiaohongshu'
+          AND pj.status = 'published'
+          AND pj.result_json IS NOT NULL
+        ORDER BY pj.published_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_top_performing_content(
+    conn: sqlite3.Connection,
+    store_id: int = 1,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Return top performing content_versions based on Xiaohongshu engagement.
+
+    Orders by total engagement (likes + comments + shares + favorites).
+    Suspicious duplicate snapshots are excluded so bad upstream stats do not
+    poison the generation feedback loop.
+    """
+    rows = conn.execute(
+        """
+        WITH latest_metrics AS (
+            SELECT pm.*
+            FROM performance_metrics pm
+            WHERE pm.id = (
+                SELECT pm2.id
+                FROM performance_metrics pm2
+                WHERE pm2.publish_job_id = pm.publish_job_id
+                ORDER BY pm2.captured_at DESC, pm2.id DESC
+                LIMIT 1
+            )
+        ),
+        suspicious_metrics AS (
+            SELECT
+                captured_at,
+                likes,
+                comments,
+                shares,
+                favorites
+            FROM latest_metrics
+            GROUP BY captured_at, likes, comments, shares, favorites
+            HAVING COUNT(*) > 1
+               AND (
+                   COALESCE(comments, 0) >= 50
+                   OR (COALESCE(likes,0) + COALESCE(comments,0) + COALESCE(shares,0) + COALESCE(favorites,0)) >= 100
+               )
+        )
+        SELECT
+            cv.id AS version_id,
+            cv.title,
+            cv.body,
+            cv.store_id,
+            pm.likes,
+            pm.comments,
+            pm.shares,
+            pm.favorites,
+            (COALESCE(pm.likes,0) + COALESCE(pm.comments,0) + COALESCE(pm.shares,0) + COALESCE(pm.favorites,0)) AS total_engagement
+        FROM publish_jobs pj
+        JOIN content_versions cv ON cv.id = pj.content_version_id
+        JOIN latest_metrics pm ON pm.publish_job_id = pj.id
+        LEFT JOIN suspicious_metrics sm
+          ON sm.captured_at = pm.captured_at
+         AND COALESCE(sm.likes, -1) = COALESCE(pm.likes, -1)
+         AND COALESCE(sm.comments, -1) = COALESCE(pm.comments, -1)
+         AND COALESCE(sm.shares, -1) = COALESCE(pm.shares, -1)
+         AND COALESCE(sm.favorites, -1) = COALESCE(pm.favorites, -1)
+        WHERE pj.platform = 'xiaohongshu'
+          AND pj.store_id = ?
+          AND pj.status = 'published'
+          AND sm.captured_at IS NULL
+        ORDER BY total_engagement DESC
+        LIMIT ?
+        """,
+        (store_id, limit),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def update_task_run(

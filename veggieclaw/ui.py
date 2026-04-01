@@ -4,7 +4,7 @@ import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
 from .config import DEFAULT_DB_PATH
@@ -390,6 +390,7 @@ HTML_PAGE = """<!doctype html>
             <div style="margin-top:12px;display:flex;gap:10px;">
               <a href="/" style="display:inline-block;padding:8px 14px;border-radius:999px;background:var(--brand);color:#f8fff9;font-size:14px;font-weight:600;text-decoration:none;">素材库</a>
               <a href="/content" style="display:inline-block;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,0.68);color:var(--brand);font-size:14px;font-weight:600;text-decoration:none;">内容创作</a>
+              <a href="/publish" style="display:inline-block;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,0.68);color:var(--brand);font-size:14px;font-weight:600;text-decoration:none;">发布审计</a>
             </div>
           </div>
           <div class="meta" id="db-path">数据库: 加载中</div>
@@ -782,6 +783,7 @@ HTML_CONTENT_PAGE = """<!doctype html>
         <div class="nav-links">
           <a href="/" class="nav-link">素材库</a>
           <a href="/content" class="nav-link active">内容创作</a>
+          <a href="/publish" class="nav-link">发布审计</a>
         </div>
         <div class="metrics" id="metrics"></div>
       </section>
@@ -978,6 +980,427 @@ HTML_CONTENT_PAGE = """<!doctype html>
 """
 
 
+HTML_PUBLISH_PAGE = """<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VeggieClaw · 发布审计</title>
+    <style>
+      :root {
+        --bg: #f5f1e8;
+        --panel: rgba(255, 252, 245, 0.84);
+        --panel-strong: #fffaf0;
+        --line: rgba(58, 47, 36, 0.12);
+        --text: #2c251d;
+        --muted: #776b5f;
+        --brand: #215732;
+        --brand-soft: #dcefdc;
+        --accent: #c76b31;
+        --danger: #b3392f;
+        --shadow: 0 18px 60px rgba(80, 59, 39, 0.12);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at top left, rgba(199, 107, 49, 0.16), transparent 32%),
+          radial-gradient(circle at top right, rgba(33, 87, 50, 0.14), transparent 28%),
+          linear-gradient(180deg, #fbf7ef 0%, #f5f1e8 100%);
+      }
+      a { color: var(--brand); text-decoration: none; }
+      .shell { max-width: 1360px; margin: 0 auto; padding: 32px 20px 56px; }
+      .hero {
+        display: grid;
+        gap: 18px;
+        padding: 28px;
+        border: 1px solid var(--line);
+        border-radius: 28px;
+        background:
+          linear-gradient(135deg, rgba(255, 250, 240, 0.92), rgba(255, 252, 245, 0.8)),
+          repeating-linear-gradient(-45deg, rgba(33, 87, 50, 0.02), rgba(33, 87, 50, 0.02) 12px, transparent 12px, transparent 24px);
+        box-shadow: var(--shadow);
+      }
+      .hero-top { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: flex-start; }
+      h1 { margin: 0; font-size: clamp(28px, 4vw, 48px); line-height: 1; letter-spacing: -0.03em; }
+      .subtitle { margin: 8px 0 0; color: var(--muted); max-width: 820px; font-size: 15px; }
+      .nav-links { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+      .nav-link {
+        display: inline-block;
+        padding: 8px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.68);
+        color: var(--brand);
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .nav-link.active { background: var(--brand); color: #f8fff9; }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.68);
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: 0 0 0 5px rgba(199, 107, 49, 0.12);
+      }
+      .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+      .metric {
+        padding: 18px 18px 16px;
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.72);
+      }
+      .metric-label { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+      .metric-value { font-size: clamp(26px, 4vw, 34px); font-weight: 700; letter-spacing: -0.03em; }
+      .metric-note { margin-top: 8px; color: var(--muted); font-size: 13px; }
+      .toolbar { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+      .select, .button {
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 12px 16px;
+        background: rgba(255, 255, 255, 0.8);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+      }
+      .button { background: var(--brand); color: #f8fff9; font-weight: 600; border: none; }
+      .button.secondary { background: rgba(255, 255, 255, 0.8); color: var(--brand); border: 1px solid var(--line); }
+      .button:hover { background: #184426; }
+      .button.secondary:hover { background: rgba(220, 239, 220, 0.9); }
+      .grid { margin-top: 20px; display: grid; grid-template-columns: 0.98fr 1.35fr; gap: 18px; }
+      .panel {
+        min-width: 0;
+        padding: 20px;
+        border-radius: 24px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        box-shadow: var(--shadow);
+        backdrop-filter: blur(10px);
+      }
+      .panel h2 { margin: 0 0 14px; font-size: 20px; }
+      .panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 14px; }
+      .meta { color: var(--muted); font-size: 13px; }
+      .item-list { display: grid; gap: 10px; }
+      .item-card {
+        padding: 16px;
+        border-radius: 18px;
+        border: 1px solid rgba(58, 47, 36, 0.08);
+        background: var(--panel-strong);
+        cursor: pointer;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      }
+      .item-card:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(0,0,0,0.05); border-color: rgba(33,87,50,0.2); }
+      .item-card.active { border-color: rgba(33,87,50,0.36); box-shadow: 0 12px 30px rgba(33,87,50,0.1); }
+      .item-title { margin: 0 0 6px; font-size: 16px; line-height: 1.4; font-weight: 600; }
+      .item-meta { display: flex; flex-wrap: wrap; gap: 8px 12px; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+      .item-preview { color: var(--muted); font-size: 13px; line-height: 1.6; }
+      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+      .badge-published { background: rgba(33, 87, 50, 0.14); color: var(--brand); }
+      .badge-pending { background: rgba(199, 107, 49, 0.14); color: var(--accent); }
+      .badge-failed { background: rgba(179, 57, 47, 0.14); color: var(--danger); }
+      .detail { display: grid; gap: 12px; }
+      .detail-block {
+        padding: 16px;
+        border-radius: 18px;
+        border: 1px solid rgba(58, 47, 36, 0.08);
+        background: var(--panel-strong);
+      }
+      .detail-block h3 { margin: 0 0 10px; font-size: 15px; }
+      .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+      .kv {
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: rgba(0,0,0,0.03);
+      }
+      .k { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+      .v { font-size: 13px; word-break: break-word; }
+      .pre {
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 13px;
+        line-height: 1.7;
+        background: rgba(0,0,0,0.03);
+        padding: 14px;
+        border-radius: 12px;
+        max-height: 280px;
+        overflow: auto;
+      }
+      .warning {
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: rgba(179, 57, 47, 0.08);
+        color: var(--danger);
+        font-size: 13px;
+        line-height: 1.6;
+      }
+      .empty {
+        padding: 26px 18px;
+        border-radius: 18px;
+        border: 1px dashed var(--line);
+        color: var(--muted);
+        text-align: center;
+      }
+      .pager { margin-top: 16px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: rgba(255,255,255,0.68);
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+      @media (max-width: 640px) { .toolbar { align-items: stretch; } .button, .select { width: 100%; } }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <section class="hero">
+        <div class="hero-top">
+          <div>
+            <div class="status-pill">
+              <span class="dot"></span>
+              <span id="status-text">正在读取发布记录...</span>
+            </div>
+            <h1>发布审计</h1>
+            <p class="subtitle">快速查看最近发布记录，点开单条发布详情，核对发布快照、重建结果和最新表现数据。</p>
+          </div>
+          <div id="db-path" class="meta">数据库: 加载中</div>
+        </div>
+        <div class="nav-links">
+          <a href="/" class="nav-link">素材库</a>
+          <a href="/content" class="nav-link">内容创作</a>
+          <a href="/publish" class="nav-link active">发布审计</a>
+        </div>
+        <div class="metrics" id="metrics"></div>
+        <div class="toolbar">
+          <select id="platform-filter" class="select">
+            <option value="">全部平台</option>
+            <option value="xiaohongshu" selected>小红书</option>
+            <option value="wechat">公众号</option>
+          </select>
+          <select id="status-filter" class="select">
+            <option value="">全部状态</option>
+            <option value="published" selected>published</option>
+            <option value="pending">pending</option>
+            <option value="failed">failed</option>
+          </select>
+          <button id="refresh" class="button">刷新</button>
+        </div>
+      </section>
+
+      <section class="grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>最近发布</h2>
+            <div class="meta" id="job-meta">加载中</div>
+          </div>
+          <div class="item-list" id="job-list"></div>
+          <div class="pager">
+            <div class="pill" id="pager-meta">准备加载</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="prev-page" class="button secondary">上一页</button>
+              <button id="next-page" class="button secondary">下一页</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>发布详情</h2>
+            <div class="meta" id="detail-meta"></div>
+          </div>
+          <div id="detail-root" class="detail">
+            <div class="empty">请选择左侧一条发布记录查看详情</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const state = { page: 1, pageSize: 12, platform: "xiaohongshu", status: "published", selectedJobId: null };
+      const fmt = (value) => new Intl.NumberFormat("zh-CN").format(value || 0);
+      const trunc = (value, limit) => {
+        const text = (value || "").trim();
+        return text.length <= limit ? text : text.slice(0, limit) + "…";
+      };
+      async function loadJson(path) {
+        const res = await fetch(path);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      }
+      function badge(status) {
+        const map = { published: "badge-published", pending: "badge-pending", failed: "badge-failed" };
+        return `<span class="badge ${map[status] || 'badge-pending'}">${status || '-'}</span>`;
+      }
+      function renderMetrics(data) {
+        const items = [
+          { label: "发布记录", value: data.total_jobs, note: "当前库里已记录的发布数" },
+          { label: "带快照", value: data.snapshot_jobs, note: "保存了 submitted_* 快照的记录" },
+          { label: "有表现数据", value: data.metric_jobs, note: "已抓到最新互动数据的记录" },
+          { label: "最近发布时间", value: data.latest_published_at || "-", note: "最新一条发布的时间" },
+        ];
+        document.getElementById("metrics").innerHTML = items.map((item) => `
+          <div class="metric">
+            <div class="metric-label">${item.label}</div>
+            <div class="metric-value">${item.value}</div>
+            <div class="metric-note">${item.note}</div>
+          </div>
+        `).join("");
+      }
+      function renderJobs(data) {
+        document.getElementById("job-meta").textContent = `共 ${fmt(data.total_count)} 条`;
+        const totalPages = Math.max(1, Math.ceil((data.total_count || 0) / data.page_size));
+        document.getElementById("pager-meta").textContent = `第 ${fmt(data.page)} / ${fmt(totalPages)} 页`;
+        document.getElementById("prev-page").disabled = data.page <= 1;
+        document.getElementById("next-page").disabled = data.page >= totalPages;
+
+        const root = document.getElementById("job-list");
+        if (!data.items.length) {
+          root.innerHTML = '<div class="empty">没有符合条件的发布记录</div>';
+          return;
+        }
+        root.innerHTML = data.items.map((item) => `
+          <div class="item-card ${String(item.id) === String(state.selectedJobId) ? 'active' : ''}" data-job-id="${item.id}">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+              <div class="item-title">${item.title || '（无标题）'}</div>
+              ${badge(item.status)}
+            </div>
+            <div class="item-meta">
+              <span>job #${item.id}</span>
+              <span>version #${item.content_version_id}</span>
+              <span>note_id: ${item.note_id || '-'}</span>
+            </div>
+            <div class="item-preview">${trunc(item.submitted_content_preview || item.version_body_preview || '', 180)}</div>
+          </div>
+        `).join("");
+
+        root.querySelectorAll(".item-card").forEach((node) => {
+          node.addEventListener("click", () => {
+            state.selectedJobId = Number(node.dataset.jobId);
+            loadDetail(state.selectedJobId);
+            renderJobs(data);
+          });
+        });
+      }
+      function renderDetail(data) {
+        document.getElementById("detail-meta").textContent = data.job ? `job #${data.job.id}` : "";
+        const root = document.getElementById("detail-root");
+        if (!data.job) {
+          root.innerHTML = '<div class="empty">没有可展示的详情</div>';
+          return;
+        }
+        const warnings = (data.warnings || []).map((w) => `<div class="warning">${w}</div>`).join("");
+        const metrics = data.latest_metrics ? `
+          <div class="kv-grid">
+            <div class="kv"><div class="k">点赞</div><div class="v">${data.latest_metrics.likes ?? '-'}</div></div>
+            <div class="kv"><div class="k">评论</div><div class="v">${data.latest_metrics.comments ?? '-'}</div></div>
+            <div class="kv"><div class="k">收藏</div><div class="v">${data.latest_metrics.favorites ?? '-'}</div></div>
+            <div class="kv"><div class="k">分享</div><div class="v">${data.latest_metrics.shares ?? '-'}</div></div>
+            <div class="kv"><div class="k">抓取时间</div><div class="v">${data.latest_metrics.captured_at || '-'}</div></div>
+          </div>
+        ` : '<div class="empty">暂无表现数据</div>';
+        const comparison = data.comparison || {};
+        root.innerHTML = `
+          <div class="detail-block">
+            <h3>发布快照</h3>
+            <div class="kv-grid">
+              <div class="kv"><div class="k">发布记录</div><div class="v">job #${data.job.id}</div></div>
+              <div class="kv"><div class="k">平台</div><div class="v">${data.job.platform || '-'}</div></div>
+              <div class="kv"><div class="k">状态</div><div class="v">${data.job.status || '-'}</div></div>
+              <div class="kv"><div class="k">发布时间</div><div class="v">${data.job.published_at || '-'}</div></div>
+              <div class="kv"><div class="k">note_id</div><div class="v">${data.job.note_id || '-'}</div></div>
+              <div class="kv"><div class="k">URL</div><div class="v">${data.job.url ? `<a href="${data.job.url}" target="_blank" rel="noreferrer">${data.job.url}</a>` : '-'}</div></div>
+            </div>
+          </div>
+          <div class="detail-block">
+            <h3>源版本</h3>
+            <div class="meta" style="margin-bottom:8px;">#${data.source_version.version_id} · ${data.source_version.title || '（无标题）'}</div>
+            <div class="pre">${(data.source_version.body_preview || '').replace(/</g,'&lt;')}</div>
+          </div>
+          <div class="detail-block">
+            <h3>提交快照</h3>
+            <div class="meta" style="margin-bottom:8px;">${data.submitted_snapshot.available ? '已保存 submitted_* 快照' : '未保存快照，仅能重建当前内容'}</div>
+            <div class="kv-grid">
+              <div class="kv"><div class="k">标题一致</div><div class="v">${comparison.title_same === null ? '-' : (comparison.title_same ? '是' : '否')}</div></div>
+              <div class="kv"><div class="k">正文一致</div><div class="v">${comparison.content_same === null ? '-' : (comparison.content_same ? '是' : '否')}</div></div>
+              <div class="kv"><div class="k">图片一致</div><div class="v">${comparison.images_same === null ? '-' : (comparison.images_same ? '是' : '否')}</div></div>
+            </div>
+            <div style="margin-top:10px;" class="pre">${(data.submitted_snapshot.content_preview || '').replace(/</g,'&lt;')}</div>
+          </div>
+          <div class="detail-block">
+            <h3>当前重建结果</h3>
+            <div class="kv-grid">
+              <div class="kv"><div class="k">标题</div><div class="v">${data.current_reconstruction.title || '-'}</div></div>
+              <div class="kv"><div class="k">标签</div><div class="v">${(data.current_reconstruction.tags || []).join(' / ') || '-'}</div></div>
+            </div>
+            <div style="margin-top:10px;" class="pre">${(data.current_reconstruction.content_preview || '').replace(/</g,'&lt;')}</div>
+          </div>
+          <div class="detail-block">
+            <h3>最新表现数据</h3>
+            ${metrics}
+          </div>
+          <div class="detail-block">
+            <h3>Warnings</h3>
+            ${warnings || '<div class="empty">没有 warning</div>'}
+          </div>
+        `;
+      }
+      async function loadDetail(jobId) {
+        if (!jobId) return;
+        const data = await loadJson('/api/publish-job/' + jobId);
+        renderDetail(data);
+      }
+      async function refreshList() {
+        const params = new URLSearchParams({ page: String(state.page), limit: String(state.pageSize) });
+        if (state.platform) params.set("platform", state.platform);
+        if (state.status) params.set("status", state.status);
+        document.getElementById("status-text").textContent = "正在刷新...";
+        const overview = await loadJson("/api/publish-overview");
+        const jobs = await loadJson("/api/publish-jobs?" + params.toString());
+        document.getElementById("db-path").textContent = "数据库: " + (overview.db_path || "").split("/").pop();
+        renderMetrics(overview);
+        renderJobs(jobs);
+        document.getElementById("status-text").textContent = "发布审计已加载";
+        if (state.selectedJobId) {
+          await loadDetail(state.selectedJobId);
+        } else if (jobs.items.length) {
+          state.selectedJobId = jobs.items[0].id;
+          await loadDetail(state.selectedJobId);
+          renderJobs(jobs);
+        } else {
+          renderDetail({ job: null });
+        }
+      }
+      document.getElementById("refresh").addEventListener("click", () => { state.page = 1; refreshList(); });
+      document.getElementById("platform-filter").addEventListener("change", (e) => { state.platform = e.target.value; state.page = 1; refreshList(); });
+      document.getElementById("status-filter").addEventListener("change", (e) => { state.status = e.target.value; state.page = 1; refreshList(); });
+      document.getElementById("prev-page").addEventListener("click", () => { if (state.page <= 1) return; state.page -= 1; refreshList(); });
+      document.getElementById("next-page").addEventListener("click", () => { state.page += 1; refreshList(); });
+      refreshList();
+      window.setInterval(refreshList, 15000);
+    </script>
+  </body>
+</html>
+"""
+
+
 SORT_OPTIONS: Dict[str, str] = {
     "published_desc": "CAST(COALESCE(NULLIF(m.published_at, ''), '0') AS INTEGER) DESC, m.id DESC",
     "published_asc": "CAST(COALESCE(NULLIF(m.published_at, ''), '0') AS INTEGER) ASC, m.id ASC",
@@ -1166,6 +1589,301 @@ def _read_content_overview(db_path: Path) -> Dict[str, Any]:
     }
 
 
+def _truncate_text(value: str, limit: int = 240) -> str:
+    text = (value or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+def _safe_json_loads(value: Optional[str]) -> Dict[str, Any]:
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _read_publish_overview(db_path: Path) -> Dict[str, Any]:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM publish_jobs) AS total_jobs,
+                (SELECT COUNT(*) FROM publish_jobs WHERE status = 'published') AS published_jobs,
+                (SELECT COUNT(*) FROM publish_jobs WHERE result_json LIKE '%submitted_content%') AS snapshot_jobs,
+                (SELECT COUNT(DISTINCT publish_job_id) FROM performance_metrics) AS metric_jobs,
+                (SELECT MAX(COALESCE(published_at, created_at)) FROM publish_jobs) AS latest_published_at
+            """
+        ).fetchone()
+    return {
+        "ok": True,
+        "db_path": str(db_path),
+        "total_jobs": row["total_jobs"] if row else 0,
+        "published_jobs": row["published_jobs"] if row else 0,
+        "snapshot_jobs": row["snapshot_jobs"] if row else 0,
+        "metric_jobs": row["metric_jobs"] if row else 0,
+        "latest_published_at": row["latest_published_at"] if row else None,
+    }
+
+
+def _read_publish_jobs(
+    db_path: Path,
+    *,
+    page: int = 1,
+    limit: int = 12,
+    platform: str = "",
+    status: str = "",
+) -> Dict[str, Any]:
+    where_sql = ["1 = 1"]
+    params: List[Any] = []
+    if platform:
+        where_sql.append("pj.platform = ?")
+        params.append(platform)
+    if status:
+        where_sql.append("pj.status = ?")
+        params.append(status)
+    where_clause = " AND ".join(where_sql)
+    offset = max(page - 1, 0) * limit
+
+    with connect(db_path) as conn:
+        total_row = conn.execute(
+            f"""
+            SELECT COUNT(*) AS total_count
+            FROM publish_jobs pj
+            WHERE {where_clause}
+            """,
+            tuple(params),
+        ).fetchone()
+        rows = conn.execute(
+            f"""
+            SELECT
+                pj.id,
+                pj.content_version_id,
+                pj.platform,
+                pj.status,
+                pj.publish_mode,
+                pj.published_at,
+                pj.created_at,
+                pj.result_json,
+                pj.store_id,
+                cv.title AS version_title,
+                cv.body AS version_body,
+                cp.topic AS project_topic,
+                pm.likes,
+                pm.comments,
+                pm.shares,
+                pm.favorites,
+                pm.views,
+                pm.captured_at AS metrics_captured_at
+            FROM publish_jobs pj
+            JOIN content_versions cv ON cv.id = pj.content_version_id
+            JOIN content_projects cp ON cp.id = cv.project_id
+            LEFT JOIN performance_metrics pm
+              ON pm.id = (
+                  SELECT pm2.id
+                  FROM performance_metrics pm2
+                  WHERE pm2.publish_job_id = pj.id
+                  ORDER BY pm2.captured_at DESC, pm2.id DESC
+                  LIMIT 1
+              )
+            WHERE {where_clause}
+            ORDER BY COALESCE(pj.published_at, pj.created_at) DESC, pj.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            tuple(params + [limit, offset]),
+        ).fetchall()
+
+    items: List[Dict[str, Any]] = []
+    for row in rows:
+        result_json = _safe_json_loads(row["result_json"])
+        submitted_title = result_json.get("submitted_title") or ""
+        submitted_content = result_json.get("submitted_content") or ""
+        submitted_images = result_json.get("submitted_images") or []
+        items.append(
+            {
+                "id": row["id"],
+                "content_version_id": row["content_version_id"],
+                "platform": row["platform"],
+                "status": row["status"],
+                "publish_mode": row["publish_mode"],
+                "published_at": row["published_at"],
+                "created_at": row["created_at"],
+                "note_id": result_json.get("note_id"),
+                "url": result_json.get("url"),
+                "title": submitted_title or result_json.get("title") or row["version_title"],
+                "version_title": row["version_title"],
+                "project_topic": row["project_topic"],
+                "has_snapshot": bool(submitted_title or submitted_content or submitted_images),
+                "submitted_content_preview": _truncate_text(submitted_content, 200),
+                "version_body_preview": _truncate_text(row["version_body"] or "", 200),
+                "latest_likes": row["likes"],
+                "latest_comments": row["comments"],
+                "latest_shares": row["shares"],
+                "latest_favorites": row["favorites"],
+                "latest_views": row["views"],
+                "metrics_captured_at": row["metrics_captured_at"],
+            }
+        )
+
+    total_count = total_row["total_count"] if total_row else 0
+    total_pages = max((total_count + limit - 1) // limit, 1)
+    return {
+        "ok": True,
+        "page": page,
+        "page_size": limit,
+        "total_count": total_count,
+        "total_pages": total_pages,
+        "platform": platform,
+        "status": status,
+        "items": items,
+    }
+
+
+def _read_publish_job_detail(db_path: Path, job_id: int) -> Optional[Dict[str, Any]]:
+    from .publish import build_xhs_content
+
+    with connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                pj.id,
+                pj.content_version_id,
+                pj.platform,
+                pj.status,
+                pj.publish_mode,
+                pj.published_at,
+                pj.created_at,
+                pj.result_json,
+                pj.store_id,
+                cv.title AS version_title,
+                cv.body AS version_body,
+                cv.version_no,
+                cv.status AS version_status,
+                cp.topic AS project_topic,
+                cp.platform AS project_platform,
+                pm.likes,
+                pm.comments,
+                pm.shares,
+                pm.favorites,
+                pm.views,
+                pm.captured_at AS metrics_captured_at
+            FROM publish_jobs pj
+            JOIN content_versions cv ON cv.id = pj.content_version_id
+            JOIN content_projects cp ON cp.id = cv.project_id
+            LEFT JOIN performance_metrics pm
+              ON pm.id = (
+                  SELECT pm2.id
+                  FROM performance_metrics pm2
+                  WHERE pm2.publish_job_id = pj.id
+                  ORDER BY pm2.captured_at DESC, pm2.id DESC
+                  LIMIT 1
+              )
+            WHERE pj.id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        result_json = _safe_json_loads(row["result_json"])
+        submitted_title = result_json.get("submitted_title") or ""
+        submitted_content = result_json.get("submitted_content") or ""
+        submitted_tags = result_json.get("submitted_tags") or []
+        submitted_images = result_json.get("submitted_images") or []
+
+        cover_rows = conn.execute(
+            """
+            SELECT image_path
+            FROM content_images
+            WHERE content_version_id = ? AND image_type = 'cover'
+            ORDER BY id DESC
+            """,
+            (row["content_version_id"],),
+        ).fetchall()
+        cover_images = [r["image_path"] for r in cover_rows]
+
+    current_post = build_xhs_content(
+        full_body=row["version_body"] or "",
+        title=row["version_title"] or "",
+    )
+    if cover_images:
+        current_post.image_paths = cover_images
+
+    submitted_available = bool(submitted_title or submitted_content or submitted_images)
+    latest_metrics = None
+    if row["likes"] is not None or row["comments"] is not None or row["shares"] is not None or row["favorites"] is not None:
+        latest_metrics = {
+            "likes": row["likes"],
+            "comments": row["comments"],
+            "shares": row["shares"],
+            "favorites": row["favorites"],
+            "views": row["views"],
+            "captured_at": row["metrics_captured_at"],
+        }
+
+    warnings: List[str] = []
+    if not submitted_available:
+        warnings.append("这条历史发布记录没有保存 submitted_* 快照，只能根据当前版本重建。")
+    if not result_json.get("note_id"):
+        warnings.append("发布结果里没有 note_id，后续统计和追踪会更难对齐。")
+    if not latest_metrics:
+        warnings.append("当前没有抓到最新表现数据。")
+
+    comparison = {
+        "title_same": submitted_title == current_post.title if submitted_available else None,
+        "content_same": submitted_content == current_post.content if submitted_available else None,
+        "images_same": submitted_images == current_post.image_paths if submitted_available else None,
+        "submitted_available": submitted_available,
+    }
+
+    return {
+        "ok": True,
+        "job": {
+            "id": row["id"],
+            "content_version_id": row["content_version_id"],
+            "platform": row["platform"],
+            "status": row["status"],
+            "publish_mode": row["publish_mode"],
+            "published_at": row["published_at"],
+            "created_at": row["created_at"],
+            "store_id": row["store_id"],
+            "note_id": result_json.get("note_id"),
+            "url": result_json.get("url"),
+            "title": result_json.get("title") or submitted_title or row["version_title"],
+        },
+        "source_version": {
+            "version_id": row["content_version_id"],
+            "version_no": row["version_no"],
+            "title": row["version_title"],
+            "status": row["version_status"],
+            "topic": row["project_topic"],
+            "platform": row["project_platform"],
+            "body_preview": _truncate_text(row["version_body"] or "", 520),
+            "cover_images": cover_images,
+        },
+        "submitted_snapshot": {
+            "available": submitted_available,
+            "title": submitted_title,
+            "content_preview": _truncate_text(submitted_content, 520),
+            "tags": submitted_tags,
+            "images": submitted_images,
+        },
+        "current_reconstruction": {
+            "title": current_post.title,
+            "content_preview": _truncate_text(current_post.content, 520),
+            "tags": current_post.tags,
+            "images": current_post.image_paths,
+        },
+        "comparison": comparison,
+        "latest_metrics": latest_metrics,
+        "warnings": warnings,
+    }
+
+
 def _read_review_queue(
     db_path: Path,
     *,
@@ -1338,6 +2056,10 @@ def _build_handler(db_path: Path):
                 self._send_html(HTML_CONTENT_PAGE)
                 return
 
+            if path == "/publish":
+                self._send_html(HTML_PUBLISH_PAGE)
+                return
+
             if path == "/api/overview":
                 self._send_json(_read_overview(db_path))
                 return
@@ -1373,6 +2095,26 @@ def _build_handler(db_path: Path):
                 self._send_json(_read_content_overview(db_path))
                 return
 
+            if path == "/api/publish-overview":
+                self._send_json(_read_publish_overview(db_path))
+                return
+
+            if path == "/api/publish-jobs":
+                limit = _positive_int(query.get("limit", ["12"])[0], default=12, maximum=100)
+                page = _positive_int(query.get("page", ["1"])[0], default=1)
+                platform = query.get("platform", [""])[0] or ""
+                status = query.get("status", [""])[0] or ""
+                self._send_json(
+                    _read_publish_jobs(
+                        db_path,
+                        page=page,
+                        limit=limit,
+                        platform=platform,
+                        status=status,
+                    )
+                )
+                return
+
             if path == "/api/review-queue":
                 status = query.get("status", ["pending_review"])[0]
                 page = _positive_int(query.get("page", ["1"])[0], default=1)
@@ -1393,6 +2135,16 @@ def _build_handler(db_path: Path):
                     self.send_error(HTTPStatus.NOT_FOUND, "Draft not found")
                 else:
                     self._send_json(draft)
+                return
+
+            m = _re.match(r"^/api/publish-job/(\d+)$", path)
+            if m:
+                job_id = int(m.group(1))
+                detail = _read_publish_job_detail(db_path, job_id)
+                if detail is None:
+                    self.send_error(HTTPStatus.NOT_FOUND, "Publish job not found")
+                else:
+                    self._send_json(detail)
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")

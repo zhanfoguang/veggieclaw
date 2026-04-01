@@ -32,6 +32,7 @@ from ..db import (
     create_content_version,
     create_promo_task,
     create_task_run,
+    get_top_performing_content,
     initialize,
     update_promo_task,
     update_task_run,
@@ -236,9 +237,15 @@ class GenerationPipeline:
         if cleaned and len(cleaned) > 50:
             material_text = cleaned
 
+        # ── Step 1.5: Past performance insights ──────────────────────────
+        self.progress("[1.5/10] 分析历史高表现内容...")
+        past_top = get_top_performing_content(conn, store_id=store_id, limit=3)
+        past_insights = self._format_past_insights(past_top)
+        result.steps_completed.append("past_performance")
+
         # ── Step 2: Promo angle ──────────────────────────────────────────
-        self.progress("[2/9] 分析宣发角度...")
-        promo_angle = self._detect_promo_angle(material_text)
+        self.progress("[3/11] 分析宣发角度（含历史表现参考）...")
+        promo_angle = self._detect_promo_angle(material_text, past_insights=past_insights)
         result.promo_angle = promo_angle
         result.steps_completed.append("promo_angle")
 
@@ -248,7 +255,7 @@ class GenerationPipeline:
             promo_angle["main_angle"] = user_angle
 
         # ── Step 3: Knowledge retrieval ──────────────────────────────────
-        self.progress("[3/9] 检索知识库...")
+        self.progress("[4/11] 检索知识库...")
         search_query = topic
         materials = search_materials(search_query, conn=conn, limit=self.knowledge_limit)
         material_ids = [m["id"] for m in materials]
@@ -259,7 +266,7 @@ class GenerationPipeline:
         result.steps_completed.append("knowledge_retrieval")
 
         # ── Step 4: Seasonal fit ──────────────────────────────────────────
-        self.progress("[4/9] 判断季节/食养适配...")
+        self.progress("[5/11] 判断季节/食养适配...")
         has_seasonal = bool(getattr(promo_input, "seasonal_context", ""))
         material_summary = material_text[:300]
         seasonal_fit = self._judge_seasonal_fit(material_summary, has_seasonal)
@@ -293,7 +300,7 @@ class GenerationPipeline:
         )
 
         # ── Step 5: Outline ──────────────────────────────────────────────
-        self.progress("[5/9] 生成文章提纲...")
+        self.progress("[6/11] 生成文章提纲...")
         outline = self._generate_outline(
             material_text=material_text,
             platform="wechat" if "wechat" in platforms else platforms[0],
@@ -308,7 +315,7 @@ class GenerationPipeline:
         wechat_version_id = None
         wechat_draft = ""
         if "wechat" in platforms:
-            self.progress("[6/9] 生成公众号文章...")
+            self.progress("[7/11] 生成公众号文章...")
             wechat_draft = self._generate_wechat_draft(
                 material_text=material_text,
                 outline=outline,
@@ -345,7 +352,7 @@ class GenerationPipeline:
         # ── Step 7: Xiaohongshu rewrite ──────────────────────────────────
         xhs_version_id = None
         if "xiaohongshu" in platforms:
-            self.progress("[7/9] 改写小红书版本...")
+            self.progress("[8/11] 改写小红书版本...")
             source_for_xhs = wechat_draft or self._quick_summary(material_text)
             xhs_draft = self._rewrite_xiaohongshu(source_for_xhs)
             result.xiaohongshu_draft = xhs_draft
@@ -375,7 +382,7 @@ class GenerationPipeline:
             result.xiaohongshu_version_id = xhs_version_id
 
         # ── 辅助步骤: 人性化润色（消 AI 味）───────────────────────────────
-        self.progress("[8/10] 人性化润色（消AI味）...")
+        self.progress("[9/11] 人性化润色（消AI味）...")
         if result.wechat_draft:
             result.humanized_wechat = self._humanize_content(result.wechat_draft)
         if result.xiaohongshu_draft:
@@ -383,7 +390,7 @@ class GenerationPipeline:
         result.steps_completed.append("humanize")
 
         # ── Step 9: Pre-review check ─────────────────────────────────────
-        self.progress("[9/10] 执行审核前检查...")
+        self.progress("[10/11] 执行审核前检查...")
         if result.wechat_draft:
             content_for_review = result.humanized_wechat or result.wechat_draft
             result.pre_review_wechat = self._pre_review_check(
@@ -398,7 +405,7 @@ class GenerationPipeline:
 
         # ── Step 10: Cover image generation ──────────────────────────────
         if self.generate_cover:
-            self.progress("[10/10] 生成封面图...")
+            self.progress("[11/11] 生成封面图...")
             try:
                 result = self._generate_cover_images(conn, result, platforms)
             except Exception as exc:
@@ -425,8 +432,11 @@ class GenerationPipeline:
             "warnings": [],
         })
 
-    def _detect_promo_angle(self, material_text: str) -> Dict[str, Any]:
-        prompt = PROMO_ANGLE_USER.format(material_text=material_text)
+    def _detect_promo_angle(self, material_text: str, past_insights: str = "") -> Dict[str, Any]:
+        prompt_extra = ""
+        if past_insights:
+            prompt_extra = f"\n\n历史高表现内容参考（小红书数据）：\n{past_insights}\n\n以上内容在素食领域表现优秀，可作为角度参考。"
+        prompt = PROMO_ANGLE_USER.format(material_text=material_text) + prompt_extra
         resp = self.llm.chat(
             [LLMMessage(role="user", content=prompt)],
             system=PROMO_ANGLE_SYSTEM,
@@ -442,6 +452,28 @@ class GenerationPipeline:
             "supporting_points": [],
             "risk_notes": [],
         })
+
+    def _format_past_insights(self, top_content: List[Dict[str, Any]]) -> str:
+        """Format top performing content as insights text for LLM."""
+        if not top_content:
+            return ""
+        lines = []
+        for i, item in enumerate(top_content, 1):
+            title = item.get("title", "无标题")[:40]
+            engagement = (
+                item.get("likes") or 0
+            ) + (
+                item.get("comments") or 0
+            ) + (
+                item.get("shares") or 0
+            ) + (
+                item.get("favorites") or 0
+            )
+            body = (item.get("body") or "")[:150].replace("\n", " ")
+            lines.append(
+                f"{i}. 标题：「{title}」总互动:{engagement} 摘要:{body}…"
+            )
+        return "\n".join(lines)
 
     def _summarize_knowledge(self, knowledge_context: str, topic: str) -> str:
         prompt = KNOWLEDGE_SUMMARY_USER.format(

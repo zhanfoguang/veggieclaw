@@ -63,10 +63,17 @@ veggieclaw write campaign --campaign-name "春季尝鲜周"
 # 现场图驱动写文案
 veggieclaw write dish --image ./photos/dish-1.jpg --image ./photos/dish-2.jpg --image-context "新品试菜现场" --platform xiaohongshu
 veggieclaw write store --image ./photos/store.jpg --image-context "周末午市实拍"
+veggieclaw write preview-image --preview-type dish --image ./photos/dish-1.jpg --platform both
 
 # 审核
 veggieclaw review list
 veggieclaw review approve <id>
+
+# 发布与复盘
+veggieclaw publish xhs --version-id 5 --dry-run
+veggieclaw publish audit --limit 10
+veggieclaw publish audit --job-id 3
+veggieclaw publish stats --limit 20
 
 # 图片生成（独立使用）
 veggieclaw image cover --input article.md --aspect 16:9 --palette warm
@@ -75,13 +82,14 @@ veggieclaw image illustrate --version-id 3
 
 # 查看器
 veggieclaw viewer serve
+# 然后打开 http://127.0.0.1:8787/content 或 http://127.0.0.1:8787/publish
 ```
 
 ## Setup
 
 ```bash
-git clone https://github.com/zhanfoguang/veggieclawHello.git
-cd veggieclawHello
+git clone https://github.com/zhanfoguang/veggieclaw.git
+cd veggieclaw
 
 # 安装图片生成依赖（baoyu-skills）
 git clone https://github.com/JimLiu/baoyu-skills.git ~/.openclaw/services/baoyu-skills
@@ -143,3 +151,9 @@ veggieclaw/
 - 产品设计：[PRODUCT.md](./PRODUCT.md)
 - 技术方案：[TECHNICAL_PLAN.md](./TECHNICAL_PLAN.md)
 - 开发记录：[log.md](./log.md)
+
+## Recent Additions
+
+- 发布审计页：Viewer 新增 `/publish`，可快速查看历史发布、快照、重建结果和最新表现数据
+- 发布防呆：小红书发布前会检测重复正文，避免同文案重复发出
+- 图片写文案：支持 `write preview-image` 先基于现场图生成轻量文案预览，也支持在 `write dish/store/campaign` 里直接传 `--image`
